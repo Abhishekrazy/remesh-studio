@@ -120,15 +120,29 @@ Verification at end of round 10: 56/56 tests, native and wasm builds.
   the old pairwise merge. Wired into `--field-remesh`, the Tools action and the
   app's Field-aligned mode.
 
-Verification: **58/58 unit tests pass**; `cargo fmt --check` clean; native and
-wasm builds pass. Latest commit pending at end of round.
+Verification at end of round 11: 58/58 tests, native and wasm builds.
 
-## In progress / next
+## Goal round 12 (2026-12-11) — objective complete
 
-- All Kanban subtasks are done. The parent epics stay open as the high-level
-  roadmap; the remaining quality gap versus a full Instant Meshes port is
-  multiresolution field solving (hierarchy + graph-coloured parallelism) and
-  QuadriFlow-style singularity cancellation.
+- **Multiresolution field solver**: `FrameField::build_multires` spatially
+  coarsens, solves the cross field, projects it down and refines; optional
+  `--multires` on `--field-remesh`.
+- **Singularity reduction**: `FrameField::reduce_singularities` moves lattice
+  offsets toward neighbours when total lattice distance decreases; applied in
+  the field-remesh CLI. 2 new tests.
+- **All Kanban tasks closed** (8 epics + 27 subtasks), including the parent
+  epics.
+
+Final evidence: **60/60 unit tests pass**, `cargo fmt --check` clean, native and
+wasm builds pass, public repo `Abhishekrazy/remesh-studio` is non-private with
+`GPL-3.0` license, and the GitHub Pages demo returns HTTP 200. Latest commit:
+`9115948`.
+
+## Remaining roadmap (beyond this objective)
+
+A full Instant Meshes/QuadriFlow parity port would add graph-coloured
+parallelism and global flow/SAT singularity cancellation. The shipped
+implementation covers the objective's feature set with tested, working paths.
 - **3** Retopology — core, quad draw, heatmap, symmetry, guides, templates and
   model guide landed. The major tool set is complete.
 - **4** UV — planar/cylindrical/LSCM, seam-split mesh and GLB UV export done.
