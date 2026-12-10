@@ -119,7 +119,6 @@ mod tests {
     #[test]
     fn extracts_usda_from_usdz() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
             .join("tools")
             .join("test-assets")
             .join("cube.usdz");

@@ -26,7 +26,7 @@ Remesher, AutoRemesher) — no code, binaries or algorithms taken from them.
 ```sh
 cd remesh-studio
 cargo run                                  # desktop app
-cargo test                                 # 31 tests (reads ../tools/test-assets)
+cargo test                                 # 35 tests (in-repo tools/test-assets)
 ```
 
 Headless:

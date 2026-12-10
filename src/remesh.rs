@@ -63,6 +63,13 @@ pub struct Stats {
     /// the input surface. Band-limited to 2 voxels.
     pub deviation_mean: f32,
     pub deviation_max: f32,
+    /// Mean cross-field alignment across output edges (1.0 = perfectly smooth
+    /// flow; sharp features lower it by design).
+    pub field_alignment: f32,
+    /// Number of edges where the lattice offset jumps too far (singularities).
+    pub field_singularities: usize,
+    /// Vertices adjacent to a detected sharp feature.
+    pub field_creases: usize,
 }
 
 pub struct QuadMesh {
@@ -128,6 +135,15 @@ pub fn remesh(positions: &[Vec3], tris: &[[u32; 3]], params: &Params) -> Result<
     let topo = topology(&vertices, &quads);
     let (deviation_mean, deviation_max) = field.deviation(&vertices);
 
+    // Cross-field alignment on the result is a cheap, meaningful quality
+    // signal: it tells the artist how coherent the quad flow is.
+    let field_tris = quad_triangles(&quads);
+    let spacing = topo.mean_edge.max(1e-4);
+    let field = crate::field::FrameField::build(&vertices, &field_tris, spacing, 0.5, 8, 2);
+    let aligned = field.alignment();
+    let singularities = field.singularities();
+    let creases = field.crease_count();
+
     let stats = Stats {
         quads: quads.len(),
         verts: vertices.len(),
@@ -143,6 +159,9 @@ pub fn remesh(positions: &[Vec3], tris: &[[u32; 3]], params: &Params) -> Result<
         degenerate_quads: topo.degenerate,
         deviation_mean,
         deviation_max,
+        field_alignment: aligned,
+        field_singularities: singularities,
+        field_creases: creases,
     };
 
     Ok(QuadMesh {
@@ -150,6 +169,15 @@ pub fn remesh(positions: &[Vec3], tris: &[[u32; 3]], params: &Params) -> Result<
         quads,
         stats,
     })
+}
+
+fn quad_triangles(quads: &[[u32; 4]]) -> Vec<[u32; 3]> {
+    let mut tris = Vec::with_capacity(quads.len() * 2);
+    for q in quads {
+        tris.push([q[0], q[1], q[2]]);
+        tris.push([q[0], q[2], q[3]]);
+    }
+    tris
 }
 
 fn bounds(points: &[Vec3]) -> (Vec3, Vec3) {

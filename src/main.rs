@@ -12,6 +12,7 @@ mod batch;
 mod blender;
 mod camera;
 mod export;
+mod field;
 mod gltf;
 mod gpu;
 mod import;
@@ -321,6 +322,9 @@ fn run_headless(args: &[String]) {
                             "degenerate_quads": quad.stats.degenerate_quads,
                             "deviation_mean": quad.stats.deviation_mean,
                             "deviation_max": quad.stats.deviation_max,
+                            "field_alignment": quad.stats.field_alignment,
+                            "field_singularities": quad.stats.field_singularities,
+                            "field_creases": quad.stats.field_creases,
                         });
                         println!("{payload}");
                     }
@@ -349,7 +353,7 @@ fn run_headless(args: &[String]) {
 
     if cli.json && cli.ai_prompt.is_none() {
         println!(
-            "{{\"input\":\"{}\",\"output\":\"{}\",\"quads\":{},\"vertices\":{},\"grid\":{},\"voxel\":{:.6},\"seconds\":{:.3},\"boundary_edges\":{},\"nonmanifold_edges\":{},\"volume\":{:.6},\"mean_edge\":{:.6},\"max_edge\":{:.6},\"regular_quads\":{},\"degenerate_quads\":{},\"deviation_mean\":{:.6},\"deviation_max\":{:.6}}}",
+            "{{\"input\":\"{}\",\"output\":\"{}\",\"quads\":{},\"vertices\":{},\"grid\":{},\"voxel\":{:.6},\"seconds\":{:.3},\"boundary_edges\":{},\"nonmanifold_edges\":{},\"volume\":{:.6},\"mean_edge\":{:.6},\"max_edge\":{:.6},\"regular_quads\":{},\"degenerate_quads\":{},\"deviation_mean\":{:.6},\"deviation_max\":{:.6},\"field_alignment\":{:.6},\"field_singularities\":{},\"field_creases\":{}}}",
             escape(&input.display().to_string()),
             escape(&output.display().to_string()),
             stats.quads,
@@ -365,7 +369,10 @@ fn run_headless(args: &[String]) {
             stats.regular_quads,
             stats.degenerate_quads,
             stats.deviation_mean,
-            stats.deviation_max
+            stats.deviation_max,
+            stats.field_alignment,
+            stats.field_singularities,
+            stats.field_creases
         );
         return;
     }
@@ -397,6 +404,10 @@ fn run_headless(args: &[String]) {
     println!(
         "deviation:  mean {:.6}, max {:.6} (band-limited)",
         stats.deviation_mean, stats.deviation_max
+    );
+    println!(
+        "field:      alignment {:.3}, {} singularities, {} crease verts",
+        stats.field_alignment, stats.field_singularities, stats.field_creases
     );
 }
 

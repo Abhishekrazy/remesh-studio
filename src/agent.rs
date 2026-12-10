@@ -441,6 +441,9 @@ mod tests {
             degenerate_quads: 0,
             deviation_mean: 0.001,
             deviation_max: 0.002,
+            field_alignment: 0.9,
+            field_singularities: 0,
+            field_creases: 0,
         };
         let (ok, why) = evaluate(&stats, 1000);
         assert!(!ok);

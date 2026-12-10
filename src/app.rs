@@ -1944,7 +1944,8 @@ fn format_report(stats: &Stats) -> String {
          edges:      mean {:.5}, max {:.5}\n\
          regularity: {:.0}% ({} of {})\n\
          degenerate: {}\n\
-         deviation:  mean {:.5}, max {:.5} (band-limited)\n",
+         deviation:  mean {:.5}, max {:.5} (band-limited)\n\
+         field:      alignment {:.3}, {} singularities, {} crease verts\n",
         stats.quads,
         stats.verts,
         stats.resolution,
@@ -1959,7 +1960,10 @@ fn format_report(stats: &Stats) -> String {
         stats.quads,
         stats.degenerate_quads,
         stats.deviation_mean,
-        stats.deviation_max
+        stats.deviation_max,
+        stats.field_alignment,
+        stats.field_singularities,
+        stats.field_creases
     )
 }
 
