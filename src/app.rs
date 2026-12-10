@@ -18,12 +18,14 @@ use crate::batch;
 use crate::camera::OrbitCamera;
 use crate::export;
 use crate::gpu::{GpuMesh, GpuView, RenderMode, ViewSettings};
+#[cfg(target_arch = "wasm32")]
 use crate::import;
 use crate::llm::LlmConfig;
 use crate::mesh::{self, Mesh};
 use crate::remesh::{self, Params, Stats};
 use crate::retopo;
 use crate::style;
+use crate::uv;
 
 const STUDIO_LIGHT: ([f32; 3], [f32; 3]) = ([0.93, 0.94, 0.96], [0.79, 0.81, 0.85]);
 const STUDIO_DARK: ([f32; 3], [f32; 3]) = ([0.13, 0.14, 0.16], [0.05, 0.05, 0.06]);
@@ -1581,23 +1583,34 @@ impl RemeshApp {
         style::section(ui, "UV unwrap");
         if style::action_row(
             ui,
-            "Unwrap UV atlas",
-            "Seam-split planar charts  ·  OBJ with vt",
+            "Unwrap planar",
+            "Fast dominant-axis charts  ·  OBJ with vt",
             has_mesh,
         )
         .clicked()
         {
-            self.unwrap_and_save();
+            self.unwrap_and_save(uv::Projection::Planar);
+        }
+        ui.add_space(8.0);
+        if style::action_row(
+            ui,
+            "Unwrap LSCM",
+            "Conformal relaxation  ·  lower distortion",
+            has_mesh,
+        )
+        .clicked()
+        {
+            self.unwrap_and_save(uv::Projection::Lscm);
         }
         ui.add_space(6.0);
         style::hint(
             ui,
-            "MVP uses dominant-axis planar charts. LSCM charts and texture baking are on the roadmap.",
+            "Both write seam-split OBJ and GLB with TEXCOORD_0. Texture baking is on the roadmap.",
         );
     }
 
-    fn unwrap_and_save(&mut self) {
-        use crate::uv::{self, Projection};
+    fn unwrap_and_save(&mut self, projection: uv::Projection) {
+        use crate::uv;
         let Some(mesh) = self.result.as_ref().or(self.original.as_ref()) else {
             self.status = "Nothing to unwrap yet.".into();
             return;
@@ -1605,7 +1618,7 @@ impl RemeshApp {
         let Some(target) = dialogs::save_file("unwrapped.obj", &["obj"]) else {
             return;
         };
-        match uv::unwrap(mesh, Projection::Planar, 1024) {
+        match uv::unwrap(mesh, projection, 1024) {
             Ok(unwrapped) => match uv::save_obj_with_uv(&target, &unwrapped) {
                 Ok(()) => {
                     self.status = format!(

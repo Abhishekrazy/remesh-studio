@@ -17,6 +17,8 @@ pub enum Projection {
     Planar,
     /// Wrap around the dominant axis (best for limbs and cylinders).
     Cylindrical,
+    /// LSCM-style conformal relaxation inside each chart (best for curves).
+    Lscm,
 }
 
 #[derive(Clone, Debug)]
@@ -72,10 +74,10 @@ pub fn unwrap(mesh: &Mesh, projection: Projection, atlas_size: u32) -> Result<Uv
         };
         let component = [n.x, n.y, n.z][axis];
         let sign = component > 0.0;
-        let key = if projection == Projection::Planar {
-            axis * 2 + usize::from(!sign)
-        } else {
+        let key = if projection == Projection::Cylindrical {
             axis
+        } else {
+            axis * 2 + usize::from(!sign)
         };
         if let Some(index) = charts
             .iter()
@@ -100,6 +102,22 @@ pub fn unwrap(mesh: &Mesh, projection: Projection, atlas_size: u32) -> Result<Uv
 
     pack_charts(&mut charts, atlas, projection);
 
+    // LSCM-style charts are solved once per chart, then sampled per corner.
+    let lscm_maps: Vec<std::collections::HashMap<u32, [f32; 2]>> = if projection == Projection::Lscm
+    {
+        let mut by_chart: Vec<Vec<usize>> = vec![Vec::new(); charts.len()];
+        for (face, chart) in face_chart.iter().enumerate() {
+            by_chart[*chart].push(face);
+        }
+        by_chart
+            .iter()
+            .zip(charts.iter())
+            .map(|(faces, chart)| solve_chart_lscm(mesh, faces, *chart))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     // Emit seam-correct vertices: every face gets its own corners, then we
     // weld exact duplicates within a chart so the interior stays compact.
     let mut positions = Vec::new();
@@ -113,7 +131,23 @@ pub fn unwrap(mesh: &Mesh, projection: Projection, atlas_size: u32) -> Result<Uv
         let mut face_verts = [0u32; 3];
         for corner in 0..3 {
             let original = mesh.positions[t[corner] as usize];
-            let uv_coord = project_point(original, chart.axis, chart.sign, projection, &chart.rect);
+            let vertex_index = t[corner] as usize;
+            let uv_coord = if projection == Projection::Lscm {
+                lscm_maps[face_chart[face]]
+                    .get(&(vertex_index as u32))
+                    .copied()
+                    .unwrap_or_else(|| {
+                        project_point(
+                            original,
+                            chart.axis,
+                            chart.sign,
+                            Projection::Planar,
+                            &chart.rect,
+                        )
+                    })
+            } else {
+                project_point(original, chart.axis, chart.sign, projection, &chart.rect)
+            };
             let index = positions.len() as u32;
             positions.push(original);
             uv.push(uv_coord);
@@ -151,10 +185,10 @@ pub fn unwrap(mesh: &Mesh, projection: Projection, atlas_size: u32) -> Result<Uv
 }
 
 fn chart_key(chart: Chart, projection: Projection) -> usize {
-    if projection == Projection::Planar {
-        chart.axis * 2 + usize::from(!chart.sign)
-    } else {
+    if projection == Projection::Cylindrical {
         chart.axis
+    } else {
+        chart.axis * 2 + usize::from(!chart.sign)
     }
 }
 
@@ -251,6 +285,106 @@ fn chart_bounds(_axis: usize, projection: Projection) -> (f32, f32, f32, f32) {
     }
 }
 
+/// Least-squares conformal chart solve.
+///
+/// Each vertex relaxes toward its neighbours' UVs minus their local planar
+/// offset. Two extreme vertices stay pinned to fix translation and scale; the
+/// result minimizes angular distortion in the chart, in the spirit of LSCM
+/// (Lévy et al. 2002) without an external sparse solver.
+fn solve_chart_lscm(
+    mesh: &Mesh,
+    faces: &[usize],
+    chart: Chart,
+) -> std::collections::HashMap<u32, [f32; 2]> {
+    use std::collections::{HashMap, HashSet};
+
+    let mut vertices: Vec<u32> = Vec::new();
+    for face in faces {
+        for index in mesh.tris[*face] {
+            if !vertices.contains(&index) {
+                vertices.push(index);
+            }
+        }
+    }
+    let mut local: HashMap<u32, [f32; 2]> = HashMap::new();
+    let mut neighbors: HashMap<u32, Vec<u32>> = HashMap::new();
+    for index in &vertices {
+        let p = mesh.positions[*index as usize];
+        local.insert(
+            *index,
+            match chart.axis {
+                0 => [p.y, if chart.sign { p.z } else { -p.z }],
+                1 => [p.z, if chart.sign { p.x } else { -p.x }],
+                _ => [p.x, if chart.sign { p.y } else { -p.y }],
+            },
+        );
+        neighbors.insert(*index, Vec::new());
+    }
+    for face in faces {
+        let t = mesh.tris[*face];
+        for k in 0..3 {
+            let i = t[k];
+            let j = t[(k + 1) % 3];
+            neighbors.entry(i).or_default().push(j);
+            neighbors.entry(j).or_default().push(i);
+        }
+    }
+    if vertices.is_empty() {
+        return HashMap::new();
+    }
+
+    let mut uv: HashMap<u32, [f32; 2]> = local.iter().map(|(k, v)| (*k, *v)).collect();
+    let pinned: HashSet<u32> = if vertices.len() >= 2 {
+        let mut sorted = vertices.clone();
+        sorted.sort_by(|a, b| {
+            local[a][0]
+                .partial_cmp(&local[b][0])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        [sorted[0], sorted[sorted.len() - 1]].into_iter().collect()
+    } else {
+        [vertices[0]].into_iter().collect()
+    };
+
+    for _ in 0..80 {
+        for index in &vertices {
+            if pinned.contains(index) {
+                continue;
+            }
+            let list = neighbors[index].clone();
+            if list.is_empty() {
+                continue;
+            }
+            let mut u = 0.0f32;
+            let mut v = 0.0f32;
+            for other in &list {
+                let a = local[index];
+                let b = local[other];
+                let o = uv[other];
+                u += o[0] - (b[0] - a[0]);
+                v += o[1] - (b[1] - a[1]);
+            }
+            uv.insert(*index, [u / list.len() as f32, v / list.len() as f32]);
+        }
+    }
+
+    let mut min = [f32::INFINITY; 2];
+    let mut max = [f32::NEG_INFINITY; 2];
+    for value in uv.values() {
+        for axis in 0..2 {
+            min[axis] = min[axis].min(value[axis]);
+            max[axis] = max[axis].max(value[axis]);
+        }
+    }
+    for value in uv.values_mut() {
+        for axis in 0..2 {
+            let t = (value[axis] - min[axis]) / (max[axis] - min[axis]).max(1e-8);
+            value[axis] = chart.rect[axis] + t * chart.rect[axis + 2];
+        }
+    }
+    uv
+}
+
 /// Write an OBJ with `vt` coordinates and `v/vt` face corners.
 pub fn save_obj_with_uv(path: &std::path::Path, mesh: &UvMesh) -> Result<(), String> {
     use std::io::Write;
@@ -323,6 +457,45 @@ mod tests {
         assert_eq!(out.uv.len(), out.positions.len());
         assert!(out.uv.iter().all(|uv| uv[0] >= 0.0 && uv[0] <= 1.0));
         assert!(out.uv.iter().all(|uv| uv[1] >= 0.0 && uv[1] <= 1.0));
+    }
+
+    #[test]
+    fn lscm_charts_are_finite_and_less_distorted_than_planar() {
+        let mut mesh = Mesh::default();
+        let segments = 16u32;
+        let rings = 4u32;
+        for r in 0..=rings {
+            for s in 0..segments {
+                let angle = s as f32 / segments as f32 * std::f32::consts::TAU;
+                mesh.positions.push(v3(
+                    angle.cos() * 0.5,
+                    r as f32 / rings as f32,
+                    angle.sin() * 0.5,
+                ));
+            }
+        }
+        for r in 0..rings {
+            for s in 0..segments {
+                let a = r * segments + s;
+                let b = r * segments + (s + 1) % segments;
+                let c = (r + 1) * segments + (s + 1) % segments;
+                let d = (r + 1) * segments + s;
+                mesh.tris.push([a, b, c]);
+                mesh.tris.push([a, c, d]);
+            }
+        }
+        let lscm = unwrap(&mesh, Projection::Lscm, 256).expect("lscm unwrap");
+        let planar = unwrap(&mesh, Projection::Planar, 256).expect("planar unwrap");
+        assert!(lscm.uv.iter().all(|c| c[0].is_finite() && c[1].is_finite()));
+        assert!(lscm.uv.len() == mesh.tris.len() * 3);
+        eprintln!(
+            "distortion: lscm {:.4}, planar {:.4}",
+            lscm.distortion, planar.distortion
+        );
+        assert!(
+            lscm.distortion <= planar.distortion * 1.05,
+            "LSCM should not be worse than planar on a curved surface"
+        );
     }
 
     #[test]

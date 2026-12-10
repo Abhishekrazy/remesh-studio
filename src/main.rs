@@ -123,7 +123,7 @@ struct Cli {
 }
 
 const USAGE: &str = "usage:
-  remesh-studio --headless <in.obj> <out.obj> [--quads N] [--resolution N] [--smooth N] [--unwrap planar|cylindrical] [--json]
+  remesh-studio --headless <in.obj> <out.obj> [--quads N] [--resolution N] [--smooth N] [--unwrap planar|cylindrical|lscm] [--json]
   remesh-studio --headless <in.obj> <out.obj> --ai \"prompt\" [--llm-base URL] [--llm-model M] [--llm-key K] [--iterations N] [--json]
   remesh-studio --headless --batch <dir> [--out <dir>] [--log <file>] [--ai \"prompt\"] [--llm-base URL] [--quads N]
   remesh-studio --mcp                          # MCP server over stdin/stdout
@@ -209,6 +209,10 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                     Some("cylindrical") => {
                         i += 1;
                         uv::Projection::Cylindrical
+                    }
+                    Some("lscm") => {
+                        i += 1;
+                        uv::Projection::Lscm
                     }
                     _ => uv::Projection::Planar,
                 });
