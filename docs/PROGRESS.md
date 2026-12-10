@@ -30,9 +30,15 @@ Public repo: https://github.com/Abhishekrazy/remesh-studio (GPL-3.0-or-later, ma
 | 16 | Draw-on-surface quad tool | New **Retopo** tab: camera ray → high-poly raycast → snapped vertex; every fourth click closes a quad; cage overlay, edge-loop tracing, per-edge extrusion, cage OBJ save, surface-offset slider. Screenshot-verified. |
 | 24 | GLB `TEXCOORD_0` export | `export::save_glb_with_uv`, round-trip unit test, Export tab and `--unwrap` CLI write UV GLB |
 
-Verification: 47/47 unit tests pass; `cargo fmt --check` clean;
-`cargo check --no-default-features --target wasm32-unknown-unknown` passes.
-Latest commit: `01d4301`, pushed to main.
+## Goal round 3 (2026-12-10, continued)
+
+| # | Task | Evidence |
+|---|---|---|
+| 33 | wasm32 build + eframe web shell | `src/lib.rs` + `src/web.rs` wasm-bindgen `WebHandle`, `index.html`, `Trunk.toml`, portable `src/time::Timer` (std::time panics on wasm), browser drag-and-drop via `import::load_bytes`. Release wasm built and rendered in headless Chrome without panics. |
+| 34 | Hosted demo | `.github/workflows/web.yml` deploys `dist/` to GitHub Pages. Live at https://abhishekrazy.github.io/remesh-studio/ (HTTP 200, GPL Source link visible). CI `--offline` bug fixed. |
+
+Verification: 47/47 unit tests pass; `cargo fmt --check` clean; native and wasm
+builds pass; Web demo workflow succeeded. Latest commit: `9be9962`, pushed to main.
 
 ## In progress / next
 
@@ -47,7 +53,8 @@ Latest commit: `01d4301`, pushed to main.
 - **4** UV unwrapping — planar MVP + GLB UV export done. Next: **21** per-corner
   seam representation, **23** LSCM/xatlas-class unwrapping.
 - **5** Baking — CPU path done; **27** GPU wgpu bake, **28** bake UI.
-- **7** Web — core compiled; **33/34** wasm shell and hosted demo remain.
+- **7** Web — shell and hosted demo done; optional next: file-input button for
+  browsers that do not support drag-and-drop, and GPU feature detection UI.
 - **4** UV unwrapping — MVP done; **21** seam-aware per-corner representation and
   **23** LSCM/xatlas-class unwrapping remain. **24** GLB `TEXCOORD_0` export.
 - **5** Baking — CPU path done; **27** GPU wgpu bake, **28** bake UI.
