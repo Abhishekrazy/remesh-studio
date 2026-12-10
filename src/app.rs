@@ -618,7 +618,13 @@ impl RemeshApp {
 
         let result = match kind {
             ExportKind::Stl => export::save_stl(&target, &mesh.positions, &mesh.tris),
-            ExportKind::Glb => export::save_glb(&target, &mesh.positions, &mesh.tris),
+            ExportKind::Glb => {
+                if mesh.uv.len() == mesh.positions.len() && !mesh.uv.is_empty() {
+                    export::save_glb_with_uv(&target, &mesh.positions, &mesh.tris, &mesh.uv)
+                } else {
+                    export::save_glb(&target, &mesh.positions, &mesh.tris)
+                }
+            }
             ExportKind::Obj => mesh.save_obj(&target),
         };
         match result {

@@ -39,6 +39,28 @@ pub fn save_stl(path: &Path, positions: &[Vec3], tris: &[[u32; 3]]) -> Result<()
 
 /// Minimal GLB 2.0: one mesh, POSITION + NORMAL + indices, triangle list.
 pub fn save_glb(path: &Path, positions: &[Vec3], tris: &[[u32; 3]]) -> Result<(), String> {
+    write_glb(path, positions, tris, None)
+}
+
+/// GLB with TEXCOORD_0 so unwrapped UVs survive a round trip.
+pub fn save_glb_with_uv(
+    path: &Path,
+    positions: &[Vec3],
+    tris: &[[u32; 3]],
+    uv: &[[f32; 2]],
+) -> Result<(), String> {
+    if uv.len() != positions.len() {
+        return Err("UV count must match vertex count.".into());
+    }
+    write_glb(path, positions, tris, Some(uv))
+}
+
+fn write_glb(
+    path: &Path,
+    positions: &[Vec3],
+    tris: &[[u32; 3]],
+    uv: Option<&[[f32; 2]]>,
+) -> Result<(), String> {
     let mut normals = vec![Vec3::ZERO; positions.len()];
     for triangle in tris {
         let a = positions[triangle[0] as usize];
@@ -80,18 +102,28 @@ pub fn save_glb(path: &Path, positions: &[Vec3], tris: &[[u32; 3]]) -> Result<()
         }
     }
 
+    let mut uv_bytes = Vec::new();
+    if let Some(uv) = uv {
+        for coord in uv {
+            uv_bytes.extend_from_slice(&coord[0].to_le_bytes());
+            uv_bytes.extend_from_slice(&coord[1].to_le_bytes());
+        }
+    }
+
     let position_offset = 0usize;
     let normal_offset = position_bytes.len();
     let index_offset = normal_offset + normal_bytes.len();
-    let mut binary = Vec::with_capacity(index_offset + index_bytes.len() + 4);
+    let uv_offset = index_offset + index_bytes.len();
+    let mut binary = Vec::with_capacity(uv_offset + uv_bytes.len() + 4);
     binary.extend_from_slice(&position_bytes);
     binary.extend_from_slice(&normal_bytes);
     binary.extend_from_slice(&index_bytes);
+    binary.extend_from_slice(&uv_bytes);
     while binary.len() % 4 != 0 {
         binary.push(0);
     }
 
-    let document = json!({
+    let mut document = json!({
         "asset": { "version": "2.0", "generator": "Remesh Studio" },
         "scene": 0,
         "scenes": [{ "nodes": [0] }],
@@ -133,6 +165,20 @@ pub fn save_glb(path: &Path, positions: &[Vec3], tris: &[[u32; 3]]) -> Result<()
         ],
         "buffers": [{ "byteLength": binary.len() }]
     });
+    if uv.is_some() {
+        document["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = json!(3);
+        document["accessors"].as_array_mut().unwrap().push(json!({
+            "bufferView": 3,
+            "componentType": 5126,
+            "count": positions.len(),
+            "type": "VEC2"
+        }));
+        document["bufferViews"].as_array_mut().unwrap().push(json!({
+            "buffer": 0,
+            "byteOffset": uv_offset,
+            "byteLength": uv_bytes.len()
+        }));
+    }
 
     let mut json_bytes = serde_json::to_vec(&document).map_err(|e| e.to_string())?;
     while json_bytes.len() % 4 != 0 {
@@ -217,6 +263,22 @@ mod tests {
         let (min, max) = loaded.bounds();
         assert!((min.x + 0.5).abs() < 1e-5, "{min:?}");
         assert!((max.y - 0.5).abs() < 1e-5, "{max:?}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn glb_round_trips_uv_coordinates() {
+        let (positions, tris) = cube();
+        let uv: Vec<[f32; 2]> = positions
+            .iter()
+            .map(|p| [(p.x + 0.5) as f32, (p.y + 0.5) as f32])
+            .collect();
+        let path = scratch("cube_uv.glb");
+        save_glb_with_uv(&path, &positions, &tris, &uv).expect("glb with uv");
+        let loaded = crate::gltf::load(&path).expect("loader");
+        assert_eq!(loaded.uv.len(), positions.len());
+        assert!((loaded.uv[0][0] - 0.0).abs() < 1e-5, "{:?}", loaded.uv[0]);
+        assert!((loaded.uv[6][0] - 1.0).abs() < 1e-5, "{:?}", loaded.uv[6]);
         let _ = std::fs::remove_file(&path);
     }
 }

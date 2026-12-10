@@ -409,6 +409,17 @@ fn run_headless(args: &[String]) {
                     unwrapped.distortion,
                     uv_path.display()
                 );
+                let glb_path = output.with_extension("uv.glb");
+                if let Err(err) = export::save_glb_with_uv(
+                    &glb_path,
+                    &unwrapped.positions,
+                    &unwrapped.tris,
+                    &unwrapped.uv,
+                ) {
+                    eprintln!("UV GLB save failed: {err}");
+                    std::process::exit(1);
+                }
+                println!("unwrap:   wrote {}", glb_path.display());
                 if let Some(high_path) = cli.bake_from.as_ref() {
                     match import::load(high_path) {
                         Ok(high) => {
