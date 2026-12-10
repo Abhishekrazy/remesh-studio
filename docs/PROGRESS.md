@@ -23,9 +23,16 @@ Public repo: https://github.com/Abhishekrazy/remesh-studio (GPL-3.0-or-later, ma
 | 11 | Field-aligned quad extraction | `FrameField::extract_quads` merges field-aligned triangle pairs; cube 12 tris → 6 quads (ratio 1.00, flow 0.92), sphere ratio >0.55; CLI `--field-remesh`, Tools-tab action |
 | 15 | Retopo core | `src/retopo.rs`: half-edge cage with twins/next/prev, boundary-edge quad extrusion with surface snapping, edge-loop traversal, spatial-hash nearest-surface projection |
 
-Verification: 46/46 unit tests pass; `cargo fmt --check` clean;
+## Goal round 2 (2026-12-10, continued)
+
+| # | Task | Evidence |
+|---|---|---|
+| 16 | Draw-on-surface quad tool | New **Retopo** tab: camera ray → high-poly raycast → snapped vertex; every fourth click closes a quad; cage overlay, edge-loop tracing, per-edge extrusion, cage OBJ save, surface-offset slider. Screenshot-verified. |
+| 24 | GLB `TEXCOORD_0` export | `export::save_glb_with_uv`, round-trip unit test, Export tab and `--unwrap` CLI write UV GLB |
+
+Verification: 47/47 unit tests pass; `cargo fmt --check` clean;
 `cargo check --no-default-features --target wasm32-unknown-unknown` passes.
-Latest commit: `feb397f`, pushed to main.
+Latest commit: `01d4301`, pushed to main.
 
 ## In progress / next
 
@@ -34,9 +41,13 @@ Latest commit: `feb397f`, pushed to main.
   **13** benchmark harness, **14** UI algorithm selector. The extraction is a
   triangle-pair merge approximation, not full Instant Meshes zero-jump tracing;
   that upgrade remains on the roadmap.
-- **3** Retopology tools — core landed. Next: **16** draw-on-surface quad tool
-  (viewport interaction), **17** symmetry + guide strokes, **18** region
-  templates + loop editing, **19** quality heatmap, **20** free model dataset.
+- **3** Retopology tools — core + interactive quad draw landed. Next: **17**
+  symmetry + guide strokes, **18** region templates + loop editing, **19**
+  quality heatmap, **20** free model dataset.
+- **4** UV unwrapping — planar MVP + GLB UV export done. Next: **21** per-corner
+  seam representation, **23** LSCM/xatlas-class unwrapping.
+- **5** Baking — CPU path done; **27** GPU wgpu bake, **28** bake UI.
+- **7** Web — core compiled; **33/34** wasm shell and hosted demo remain.
 - **4** UV unwrapping — MVP done; **21** seam-aware per-corner representation and
   **23** LSCM/xatlas-class unwrapping remain. **24** GLB `TEXCOORD_0` export.
 - **5** Baking — CPU path done; **27** GPU wgpu bake, **28** bake UI.
