@@ -50,8 +50,17 @@ Verification at end of round 3: 47/47 unit tests, wasm build and Pages deploy.
 | 19 | Retopo quality heatmap | `Cage::valence_heat` + viewport overlay, toggle in Retopo tab |
 | 35 | Monetization doc | `docs/MONETIZATION.md` |
 
-Verification: **49/49 unit tests pass**; `cargo fmt --check` clean; native and
-wasm builds pass. Latest commit: `43a25d8`, pushed to main.
+Verification at end of round 4: 49/49 unit tests, native and wasm builds.
+
+## Goal round 5 (2026-12-11, continued)
+
+| # | Task | Evidence |
+|---|---|---|
+| 17 | Symmetry + guide strokes | `retopo::mirror_point` / `mirror_cage` with winding reversal, mirrored-cage action, X/Y/Z axis selector, drag-drawn surface guides with optional mirroring and viewport polylines |
+| 20 | Retopo guide + free models | `docs/RETOPO_GUIDE.md`: workflow, region-by-region loop patterns, CC0/educational model ledger with licences, quality checklist |
+
+Verification: **50/50 unit tests pass**; `cargo fmt --check` clean; native build
+passes. Latest commit: `1f56cee`, pushed to main.
 
 ## In progress / next
 
@@ -59,8 +68,8 @@ wasm builds pass. Latest commit: `43a25d8`, pushed to main.
   selector and benchmark landed. Next: **12** adaptive octree / density mask /
   symmetry. Extraction is still a triangle-pair merge approximation, not full
   Instant Meshes zero-jump tracing; that upgrade remains on the roadmap.
-- **3** Retopology — core, quad draw and heatmap landed. Next: **17** symmetry +
-  guide strokes, **18** region templates + loop editing, **20** model dataset.
+- **3** Retopology — core, quad draw, heatmap, symmetry, guides and model guide
+  landed. Next: **18** region templates + loop editing.
 - **4** UV — planar/cylindrical/LSCM and GLB UV export done. Next: **21**
   seam-aware per-corner representation.
 - **5** Baking — CPU path and UI done. Next: **27** GPU wgpu bake.
