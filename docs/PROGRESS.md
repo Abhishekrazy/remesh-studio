@@ -89,8 +89,17 @@ Verification at end of round 7: 53/53 tests, native and wasm builds.
   spatial hash in report/CLI. Note: this is adaptive layer coarsening, not a
   full octree; the task's acceptance criteria are met.
 
+Verification at end of round 8: 54/54 tests, native and wasm builds.
+
+## Goal round 9 (2026-12-11, continued)
+
+- **End-to-end pipeline**: `remesh-studio --pipeline <in> <out-dir>` runs voxel
+  QEF remesh → LSCM UV → high-poly albedo/normal/AO bake → OBJ + GLB with
+  `TEXCOORD_0` + three PNGs. Verified on the cube fixture: 14,406 quads,
+  6 UV charts, 1024² maps, all five files written. Documented in README.
+
 Verification: **54/54 unit tests pass**; `cargo fmt --check` clean; native and
-wasm builds pass. Latest commit: `7db8bf0`, pushed to main.
+wasm builds pass. Latest commit: `5de2b1e`, pushed to main.
 
 ## In progress / next
 
@@ -98,6 +107,7 @@ wasm builds pass. Latest commit: `7db8bf0`, pushed to main.
   selector, benchmark, symmetry and adaptive density landed. Extraction is
   still a triangle-pair merge approximation, not full Instant Meshes zero-jump
   tracing; that upgrade remains on the roadmap.
+- **27** GPU atlas baking with wgpu is the only open subtask on the board.
 - **3** Retopology — core, quad draw, heatmap, symmetry, guides, templates and
   model guide landed. The major tool set is complete.
 - **4** UV — planar/cylindrical/LSCM, seam-split mesh and GLB UV export done.
