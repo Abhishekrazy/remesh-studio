@@ -148,6 +148,16 @@ sign pattern on a grid face. It is reported in every run (`non-manifold edges`)
 and the AI planner retries on it; the fix is a manifold dual-extraction pass
 on the roadmap.
 
+## One-command pipeline
+
+```sh
+cargo run -- --pipeline input.obj output_dir
+```
+
+Remeshes the source with voxel QEF, unwraps the cage with LSCM, bakes albedo /
+tangent-space normal / AO from the high-poly, and writes `model.obj`,
+`model.glb` (with `TEXCOORD_0`) and three 1024×1024 PNGs into `output_dir`.
+
 ## Retopology guide
 
 See [docs/RETOPO_GUIDE.md](docs/RETOPO_GUIDE.md) for the artist workflow, the

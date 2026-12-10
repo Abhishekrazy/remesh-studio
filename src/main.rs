@@ -52,6 +52,11 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    if let Some(pos) = args.iter().position(|arg| arg == "--pipeline") {
+        run_pipeline(&args[pos + 1..]);
+        return Ok(());
+    }
+
     if let Some(pos) = args.iter().position(|arg| arg == "--benchmark") {
         match args.get(pos + 1) {
             Some(path) => run_benchmark(path),
@@ -139,6 +144,7 @@ const USAGE: &str = "usage:
   remesh-studio --headless --batch <dir> [--out <dir>] [--log <file>] [--ai \"prompt\"] [--llm-base URL] [--quads N]
   remesh-studio --mcp                          # MCP server over stdin/stdout
   remesh-studio --serve [127.0.0.1:8766]       # MCP server over HTTP JSON-RPC
+  remesh-studio --pipeline <in> <out-dir>       # remesh -> UV -> bake -> export
   remesh-studio --benchmark <mesh.obj>         # compare voxel QEF vs field-aligned
   remesh-studio --field-remesh <in> <out.obj>  # field-aligned quad-dominant mesh
   remesh-studio --inspect <mesh.obj>           # measure a mesh, no changes
@@ -580,6 +586,95 @@ fn run_batch(cli: &Cli, dir: &Path) {
             std::process::exit(1);
         }
     }
+}
+
+/// Full asset pipeline: remesh the source, unwrap it, bake high-poly detail
+/// onto the cage, then write OBJ + GLB + three PNG maps into one directory.
+fn run_pipeline(args: &[String]) {
+    let positional: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    let (Some(input), Some(out_dir)) = (positional.first(), positional.get(1)) else {
+        eprintln!("usage: remesh-studio --pipeline <in> <out-dir>");
+        std::process::exit(2);
+    };
+    let out_dir = std::path::Path::new(out_dir);
+    if let Err(err) = std::fs::create_dir_all(out_dir) {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+
+    let high = match import::load(std::path::Path::new(input)) {
+        Ok(mesh) => mesh,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    };
+    let quad = match remesh::remesh(&high.positions, &high.tris, &remesh::Params::default()) {
+        Ok(quad) => quad,
+        Err(err) => {
+            eprintln!("remesh failed: {err}");
+            std::process::exit(1);
+        }
+    };
+    let mut low = mesh::Mesh::default();
+    low.label = quad.stats.quads.to_string();
+    low.positions = quad.positions.clone();
+    for q in &quad.quads {
+        low.tris.push([q[0], q[1], q[2]]);
+        low.tris.push([q[0], q[2], q[3]]);
+    }
+    let unwrapped = match uv::unwrap(&low, uv::Projection::Lscm, 1024) {
+        Ok(mesh) => mesh,
+        Err(err) => {
+            eprintln!("unwrap failed: {err}");
+            std::process::exit(1);
+        }
+    };
+    let (min, max) = low.bounds();
+    let ray_distance = (max - min).length().max(1e-4) * 0.02;
+    let maps = bake::bake(&unwrapped, &high, 1024, ray_distance);
+
+    let obj_path = out_dir.join("model.obj");
+    let glb_path = out_dir.join("model.glb");
+    if let Err(err) = uv::save_obj_with_uv(&obj_path, &unwrapped) {
+        eprintln!("OBJ export failed: {err}");
+        std::process::exit(1);
+    }
+    if let Err(err) = export::save_glb_with_uv(
+        &glb_path,
+        &unwrapped.positions,
+        &unwrapped.tris,
+        &unwrapped.uv,
+    ) {
+        eprintln!("GLB export failed: {err}");
+        std::process::exit(1);
+    }
+    for (name, texture) in [
+        ("albedo", &maps.albedo),
+        ("normal", &maps.normal),
+        ("ao", &maps.ao),
+    ] {
+        let path = out_dir.join(format!("{name}.png"));
+        if let Err(err) = bake::save_png(texture, &path) {
+            eprintln!("PNG export failed: {err}");
+            std::process::exit(1);
+        }
+    }
+    println!("pipeline: source       {}", input);
+    println!(
+        "pipeline: remesh       {} quads, flow {:.3}",
+        quad.quads.len(),
+        quad.stats.field_alignment
+    );
+    println!(
+        "pipeline: UV           {} charts, distortion {:.3}",
+        unwrapped.chart_count, unwrapped.distortion
+    );
+    println!(
+        "pipeline: bake         {}x{} albedo / normal / AO",
+        maps.normal.width, maps.normal.height
+    );
+    println!("pipeline: wrote        {}", out_dir.display());
 }
 
 fn group_int(value: usize) -> String {
