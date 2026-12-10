@@ -10,7 +10,7 @@ use std::path::Path;
 
 use crate::math::{v3, Vec3};
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct Mesh {
     pub label: String,
     pub positions: Vec<Vec3>,

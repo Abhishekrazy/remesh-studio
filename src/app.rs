@@ -14,6 +14,7 @@ use std::time::Duration;
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, Vec2};
 
 use crate::agent::{self, Planner, Step};
+use crate::bake;
 use crate::batch;
 use crate::camera::OrbitCamera;
 use crate::export;
@@ -1694,9 +1695,77 @@ impl RemeshApp {
             self.unwrap_and_save(uv::Projection::Lscm);
         }
         ui.add_space(6.0);
+        style::hint(ui, "Both write seam-split OBJ and GLB with TEXCOORD_0.");
+
+        style::section(ui, "Texture bake");
+        if style::action_row(
+            ui,
+            "Bake maps from source",
+            "High-poly → low-poly  ·  albedo, normal, AO PNGs",
+            has_mesh && self.original.is_some(),
+        )
+        .clicked()
+        {
+            self.bake_and_save();
+        }
+        ui.add_space(6.0);
         style::hint(
             ui,
-            "Both write seam-split OBJ and GLB with TEXCOORD_0. Texture baking is on the roadmap.",
+            "Uses the loaded source as high-poly and unwraps the current mesh with LSCM.",
+        );
+    }
+
+    fn bake_and_save(&mut self) {
+        let Some(high) = self.original.as_ref().cloned() else {
+            self.status = "Load a high-poly source first.".into();
+            return;
+        };
+        let Some(low) = self
+            .result
+            .as_ref()
+            .cloned()
+            .or_else(|| self.original.as_ref().cloned())
+        else {
+            self.status = "Nothing to bake onto.".into();
+            return;
+        };
+        let Some(path) = dialogs::save_file("baked_normal.png", &["png"]) else {
+            return;
+        };
+        let unwrapped = match uv::unwrap(&low, uv::Projection::Lscm, 1024) {
+            Ok(mesh) => mesh,
+            Err(err) => {
+                self.status = "UV unwrap for bake failed.".into();
+                self.report = err;
+                return;
+            }
+        };
+        let (min, max) = low.bounds();
+        let ray_distance = (max - min).length().max(1e-4) * 0.02;
+        let maps = bake::bake(&unwrapped, &high, 1024, ray_distance);
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("baked");
+        let dir = path.parent().unwrap_or(std::path::Path::new("."));
+        for (name, texture) in [
+            ("albedo", &maps.albedo),
+            ("normal", &maps.normal),
+            ("ao", &maps.ao),
+        ] {
+            let target = dir.join(format!("{stem}_{name}.png"));
+            if let Err(err) = bake::save_png(texture, &target) {
+                self.status = "Bake PNG failed.".into();
+                self.report = err;
+                return;
+            }
+        }
+        self.status = format!(
+            "Baked albedo + normal + AO at {}x{}",
+            maps.normal.width, maps.normal.height
+        );
+        self.report = format!(
+            "Texture bake\n============\nsource: high-poly mesh\ntarget: {} tris, LSCM atlas\nnormal: tangent space\nsize: {}x{}\nmargin: dilated 2 px\n",
+            low.tri_count(),
+            maps.normal.width,
+            maps.normal.height
         );
     }
 
