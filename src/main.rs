@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Abhishek Razy
+// This program is free software: you can redistribute it and/or modify it under
+// the terms of the GNU General Public License as published by the Free Software
+// Foundation, either version 3 of the License, or (at your option) any later
+// version. See LICENSE for the full text.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod agent;
+mod app;
+mod batch;
+mod blender;
+mod camera;
+mod export;
+mod gltf;
+mod gpu;
+mod import;
+mod llm;
+mod math;
+mod mcp;
+mod mesh;
+mod remesh;
+mod style;
+mod usd;
+mod zipread;
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui;
+use serde_json::json;
+
+use agent::Planner;
+use llm::LlmConfig;
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    if args.iter().any(|arg| arg == "--mcp") {
+        if let Err(err) = mcp::serve_stdio() {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    if let Some(pos) = args.iter().position(|arg| arg == "--serve") {
+        let addr = args
+            .get(pos + 1)
+            .filter(|value| value.contains(':'))
+            .map(String::as_str);
+        if let Err(err) = mcp::serve_http(addr) {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    if let Some(pos) = args.iter().position(|arg| arg == "--inspect") {
+        match args.get(pos + 1) {
+            Some(path) => run_inspect(path),
+            None => {
+                eprintln!("usage: remesh-studio --inspect <mesh.obj>");
+                std::process::exit(2);
+            }
+        }
+        return Ok(());
+    }
+
+    if let Some(pos) = args.iter().position(|arg| arg == "--list") {
+        match args.get(pos + 1) {
+            Some(dir) => run_list(dir),
+            None => {
+                eprintln!("usage: remesh-studio --list <directory>");
+                std::process::exit(2);
+            }
+        }
+        return Ok(());
+    }
+
+    if let Some(pos) = args.iter().position(|a| a == "--headless") {
+        run_headless(&args[pos + 1..]);
+        return Ok(());
+    }
+
+    let window_size = std::env::var("REMESH_WINDOW")
+        .ok()
+        .and_then(|value| {
+            let (width, height) = value.split_once('x')?;
+            Some((width.trim().parse().ok()?, height.trim().parse().ok()?))
+        })
+        .unwrap_or((1400.0f32, 880.0f32));
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([window_size.0, window_size.1])
+            .with_min_inner_size([980.0, 620.0])
+            .with_title("Remesh Studio"),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Remesh Studio",
+        options,
+        Box::new(|cc| Ok(Box::new(app::RemeshApp::new(cc)))),
+    )
+}
+
+struct Cli {
+    input: Option<PathBuf>,
+    output: Option<PathBuf>,
+    batch: Option<PathBuf>,
+    out_dir: Option<PathBuf>,
+    log: Option<PathBuf>,
+    params: remesh::Params,
+    json: bool,
+    ai_prompt: Option<String>,
+    llm: Option<LlmConfig>,
+    iterations: u32,
+}
+
+const USAGE: &str = "usage:
+  remesh-studio --headless <in.obj> <out.obj> [--quads N] [--resolution N] [--smooth N] [--json]
+  remesh-studio --headless <in.obj> <out.obj> --ai \"prompt\" [--llm-base URL] [--llm-model M] [--llm-key K] [--iterations N] [--json]
+  remesh-studio --headless --batch <dir> [--out <dir>] [--log <file>] [--ai \"prompt\"] [--llm-base URL] [--quads N]
+  remesh-studio --mcp                          # MCP server over stdin/stdout
+  remesh-studio --serve [127.0.0.1:8766]       # MCP server over HTTP JSON-RPC
+  remesh-studio --inspect <mesh.obj>           # measure a mesh, no changes
+  remesh-studio --list <directory>             # list .obj files";
+
+fn parse_args(args: &[String]) -> Result<Cli, String> {
+    let mut positional: Vec<PathBuf> = Vec::new();
+    let mut params = remesh::Params::default();
+    let mut json = false;
+    let mut ai_prompt: Option<String> = None;
+    let mut llm_base: Option<String> = None;
+    let mut llm_model: Option<String> = None;
+    let mut llm_key: Option<String> = None;
+    let mut iterations = 3u32;
+    let mut batch: Option<PathBuf> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut log: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--batch" => {
+                i += 1;
+                batch = args.get(i).map(PathBuf::from);
+            }
+            "--out" => {
+                i += 1;
+                out_dir = args.get(i).map(PathBuf::from);
+            }
+            "--log" => {
+                i += 1;
+                log = args.get(i).map(PathBuf::from);
+            }
+            "--quads" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse().ok()) {
+                    params.target_quads = v;
+                }
+            }
+            "--resolution" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse().ok()) {
+                    params.resolution = v;
+                }
+            }
+            "--smooth" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse().ok()) {
+                    params.smooth_iterations = v;
+                }
+            }
+            "--ai" => {
+                i += 1;
+                ai_prompt = args.get(i).cloned();
+            }
+            "--llm-base" => {
+                i += 1;
+                llm_base = args.get(i).cloned();
+            }
+            "--llm-model" => {
+                i += 1;
+                llm_model = args.get(i).cloned();
+            }
+            "--llm-key" => {
+                i += 1;
+                llm_key = args.get(i).cloned();
+            }
+            "--iterations" => {
+                i += 1;
+                iterations = args
+                    .get(i)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(iterations);
+            }
+            other => positional.push(PathBuf::from(other)),
+        }
+        i += 1;
+    }
+
+    if batch.is_none() && positional.len() < 2 {
+        return Err(USAGE.to_string());
+    }
+
+    let llm = llm_base.map(|base| LlmConfig {
+        base_url: base,
+        model: llm_model.unwrap_or_else(|| LlmConfig::default().model),
+        api_key: llm_key,
+    });
+
+    Ok(Cli {
+        input: positional.first().cloned(),
+        output: positional.get(1).cloned(),
+        batch,
+        out_dir,
+        log,
+        params,
+        json,
+        ai_prompt,
+        llm,
+        iterations,
+    })
+}
+
+fn planner_for(cli: &Cli) -> Planner {
+    match &cli.llm {
+        Some(cfg) => Planner::Llm(cfg.clone()),
+        None => Planner::Heuristic,
+    }
+}
+
+fn run_headless(args: &[String]) {
+    let cli = match parse_args(args) {
+        Ok(cli) => cli,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
+        }
+    };
+
+    if let Some(dir) = cli.batch.clone() {
+        run_batch(&cli, &dir);
+        return;
+    }
+
+    let (Some(input), Some(output)) = (cli.input.clone(), cli.output.clone()) else {
+        eprintln!("{USAGE}");
+        std::process::exit(2);
+    };
+
+    let mesh = match import::load(&input) {
+        Ok(mesh) => mesh,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    };
+
+    let started = std::time::Instant::now();
+
+    let quad = match &cli.ai_prompt {
+        Some(prompt) => {
+            let planner = planner_for(&cli);
+            match agent::run(&mesh, prompt, &planner, cli.iterations, |step| {
+                if !cli.json {
+                    let resolution = if step.plan.resolution == 0 {
+                        "auto".to_string()
+                    } else {
+                        step.plan.resolution.to_string()
+                    };
+                    println!(
+                        "[{}] {}  -  {}\n    plan: {} quads, resolution {}, relax {}",
+                        step.iteration,
+                        step.planner,
+                        step.note,
+                        step.plan.target_quads,
+                        resolution,
+                        step.plan.smooth_iterations
+                    );
+                    if let Some(stats) = &step.stats {
+                        println!(
+                            "    result: {} quads, {} boundary, {} degenerate, deviation {:.5}",
+                            stats.quads,
+                            stats.boundary_edges,
+                            stats.degenerate_quads,
+                            stats.deviation_mean
+                        );
+                    }
+                    println!("    verdict: {}", step.verdict);
+                }
+            }) {
+                Ok((quad, steps)) => {
+                    if cli.json {
+                        let payload = json!({
+                            "input": input.display().to_string(),
+                            "output": output.display().to_string(),
+                            "prompt": prompt,
+                            "planner": planner.label(),
+                            "steps": steps.iter().map(|step| json!({
+                                "iteration": step.iteration,
+                                "note": step.note,
+                                "plan": &step.plan,
+                                "verdict": step.verdict,
+                                "accepted": step.accepted,
+                                "stats": &step.stats,
+                            })).collect::<Vec<_>>(),
+                            "quads": quad.stats.quads,
+                            "vertices": quad.stats.verts,
+                            "grid": quad.stats.resolution,
+                            "seconds": started.elapsed().as_secs_f32(),
+                            "boundary_edges": quad.stats.boundary_edges,
+                            "nonmanifold_edges": quad.stats.nonmanifold_edges,
+                            "volume": quad.stats.volume,
+                            "mean_edge": quad.stats.mean_edge,
+                            "max_edge": quad.stats.max_edge,
+                            "regular_quads": quad.stats.regular_quads,
+                            "degenerate_quads": quad.stats.degenerate_quads,
+                            "deviation_mean": quad.stats.deviation_mean,
+                            "deviation_max": quad.stats.deviation_max,
+                        });
+                        println!("{payload}");
+                    }
+                    quad
+                }
+                Err(err) => {
+                    eprintln!("agent failed: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        None => match remesh::remesh(&mesh.positions, &mesh.tris, &cli.params) {
+            Ok(quad) => quad,
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        },
+    };
+
+    let stats = quad.stats.clone();
+    if let Err(err) = save_quad_mesh(&quad, &output) {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+
+    if cli.json && cli.ai_prompt.is_none() {
+        println!(
+            "{{\"input\":\"{}\",\"output\":\"{}\",\"quads\":{},\"vertices\":{},\"grid\":{},\"voxel\":{:.6},\"seconds\":{:.3},\"boundary_edges\":{},\"nonmanifold_edges\":{},\"volume\":{:.6},\"mean_edge\":{:.6},\"max_edge\":{:.6},\"regular_quads\":{},\"degenerate_quads\":{},\"deviation_mean\":{:.6},\"deviation_max\":{:.6}}}",
+            escape(&input.display().to_string()),
+            escape(&output.display().to_string()),
+            stats.quads,
+            stats.verts,
+            stats.resolution,
+            stats.voxel_size,
+            started.elapsed().as_secs_f32(),
+            stats.boundary_edges,
+            stats.nonmanifold_edges,
+            stats.volume,
+            stats.mean_edge,
+            stats.max_edge,
+            stats.regular_quads,
+            stats.degenerate_quads,
+            stats.deviation_mean,
+            stats.deviation_max
+        );
+        return;
+    }
+
+    if cli.ai_prompt.is_some() {
+        return;
+    }
+
+    println!("input:      {}", input.display());
+    println!("output:     {}", output.display());
+    println!("quads:      {}", stats.quads);
+    println!("vertices:   {}", stats.verts);
+    println!("grid:       {}^3", stats.resolution);
+    println!("voxel:      {:.6}", stats.voxel_size);
+    println!("time:       {:.3} s", started.elapsed().as_secs_f32());
+    println!(
+        "topology:   {} boundary edges, {} non-manifold edges",
+        stats.boundary_edges, stats.nonmanifold_edges
+    );
+    println!("volume:     {:.6}", stats.volume);
+    println!(
+        "edges:      mean {:.6}, max {:.6}",
+        stats.mean_edge, stats.max_edge
+    );
+    println!(
+        "regularity: {} of {} quads, {} degenerate",
+        stats.regular_quads, stats.quads, stats.degenerate_quads
+    );
+    println!(
+        "deviation:  mean {:.6}, max {:.6} (band-limited)",
+        stats.deviation_mean, stats.deviation_max
+    );
+}
+
+fn save_quad_mesh(quad: &remesh::QuadMesh, output: &Path) -> Result<(), String> {
+    mesh::save_quad_obj(&quad.positions, &quad.quads, output)
+}
+
+fn run_batch(cli: &Cli, dir: &Path) {
+    let out_dir = cli
+        .out_dir
+        .clone()
+        .unwrap_or_else(|| dir.join("remesh_out"));
+    let log = cli
+        .log
+        .clone()
+        .unwrap_or_else(|| out_dir.join("runs.jsonl"));
+    let planner = planner_for(cli);
+    let prompt = cli.ai_prompt.as_deref();
+
+    match batch::run(
+        dir,
+        &out_dir,
+        cli.params,
+        prompt,
+        Some(&planner),
+        &log,
+        true,
+    ) {
+        Ok(summary) => {
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({
+                        "processed": summary.processed,
+                        "failed": summary.failed,
+                        "quads": summary.quads,
+                        "seconds": summary.seconds,
+                        "log": summary.log_path.display().to_string(),
+                        "output_dir": out_dir.display().to_string(),
+                    })
+                );
+            } else {
+                println!(
+                    "processed {} file(s), {} failed, {} quads total in {:.2}s",
+                    summary.processed, summary.failed, summary.quads, summary.seconds
+                );
+                println!("output: {}", out_dir.display());
+                println!("log:    {}", summary.log_path.display());
+            }
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_inspect(path: &str) {
+    match import::load(Path::new(path)) {
+        Ok(mesh) => {
+            let facts = agent::facts_for(&mesh);
+            let (min, max) = mesh.bounds();
+            println!(
+                "{}",
+                json!({
+                    "input": path,
+                    "quads_in_source": mesh.quad_count(),
+                    "facts": facts,
+                    "bounds": {
+                        "min": [min.x, min.y, min.z],
+                        "max": [max.x, max.y, max.z]
+                    }
+                })
+            );
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_list(directory: &str) {
+    match batch::collect_mesh_files(Path::new(directory)) {
+        Ok(files) => {
+            let names: Vec<String> = files.iter().map(|p| p.display().to_string()).collect();
+            println!(
+                "{}",
+                json!({ "directory": directory, "count": names.len(), "files": names })
+            );
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn escape(path: &str) -> String {
+    path.replace('\\', "\\\\").replace('"', "\\\"")
+}

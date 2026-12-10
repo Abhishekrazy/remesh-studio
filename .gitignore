@@ -1,0 +1,10 @@
+/target
+/dist
+/output
+/.tmp
+/dataset
+*.obj.bak
+*.wasm
+*.pdb
+*.dSYM/
+build.log
