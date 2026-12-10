@@ -196,6 +196,8 @@ pub struct RemeshApp {
     guide_mode: bool,
     symmetry: bool,
     symmetry_axis: usize,
+    retopo_template: usize,
+    template_scale: f32,
     #[cfg(target_arch = "wasm32")]
     web_load_rx: Option<Receiver<Result<(String, Vec<u8>), String>>>,
 }
@@ -280,6 +282,8 @@ impl RemeshApp {
             guide_mode: false,
             symmetry: false,
             symmetry_axis: 0,
+            retopo_template: 0,
+            template_scale: 0.08,
             #[cfg(target_arch = "wasm32")]
             web_load_rx: None,
         };
@@ -1531,6 +1535,50 @@ impl RemeshApp {
                 ["X", "Y", "Z"][self.symmetry_axis]
             );
         }
+        style::section(ui, "Region templates");
+        ui.horizontal_wrapped(|ui| {
+            for (index, template) in retopo::Template::ALL.iter().enumerate() {
+                if style::chip_button(ui, template.name(), self.retopo_template == index).clicked()
+                {
+                    self.retopo_template = index;
+                }
+            }
+        });
+        ui.add_space(6.0);
+        let mut scale = self.template_scale;
+        if style::slider_row(ui, "Size", &mut scale, 0.01..=0.4, "", 2) {
+            self.template_scale = scale;
+        }
+        ui.add_space(8.0);
+        if style::button_sized(
+            ui,
+            "Stamp at last corner",
+            style::Kind::Primary,
+            self.surface.is_some() && !self.cage.positions.is_empty(),
+            ui.available_width(),
+            34.0,
+        )
+        .clicked()
+        {
+            self.stamp_template();
+        }
+        ui.add_space(6.0);
+        if style::button_sized(
+            ui,
+            "Relax last loop",
+            style::Kind::Ghost,
+            self.retopo_pending.len() >= 2,
+            ui.available_width(),
+            32.0,
+        )
+        .clicked()
+        {
+            let len = self.retopo_pending.len();
+            let edge = (self.retopo_pending[len - 2], self.retopo_pending[len - 1]);
+            let moved = self.cage.relax_loop(edge);
+            self.status = format!("Relaxed {moved} loop vertices");
+        }
+
         ui.add_space(8.0);
         style::hint(
             ui,
@@ -1626,6 +1674,53 @@ impl RemeshApp {
             self.status = format!("Retopo vertex {} placed", self.retopo_pending.len());
         }
         self.report = format!("Retopology cage\n===============\n{}\n", self.status);
+    }
+
+    fn stamp_template(&mut self) {
+        let Some(surface) = self.surface.as_ref() else {
+            self.status = "Open a mesh first.".into();
+            return;
+        };
+        let center = self
+            .retopo_pending
+            .last()
+            .and_then(|index| self.cage.positions.get(*index as usize).copied())
+            .or_else(|| self.cage.positions.last().copied());
+        let Some(center) = center else {
+            self.status = "Place a corner first.".into();
+            return;
+        };
+        let (_, normal) = surface.closest(center);
+        let template = retopo::Template::ALL[self.retopo_template];
+        let points = template.points(center, normal, self.template_scale);
+        let ids: Vec<u32> = points
+            .iter()
+            .map(|p| {
+                let snapped = surface.snap(*p, self.snap_offset);
+                self.cage.add_vertex(snapped)
+            })
+            .collect();
+        let count = if template.is_band() { ids.len() / 2 } else { 0 };
+        if count > 0 {
+            for i in 0..count {
+                let next = (i + 1) % count;
+                self.cage
+                    .add_face(&[ids[i], ids[next], ids[count + next], ids[count + i]])
+                    .ok();
+            }
+            self.retopo_pending = vec![ids[count - 1], ids[ids.len() - 1]];
+        } else {
+            self.retopo_pending = ids;
+        }
+        self.status = format!(
+            "Stamped {} {} ring",
+            points.len(),
+            template.name().to_ascii_lowercase()
+        );
+        self.report = format!(
+            "Retopology template\n===================\n{}\nscale: {:.3}\nvalence heatmap to check pole placement\n",
+            self.status, self.template_scale
+        );
     }
 
     fn extrude_pending(&mut self) {

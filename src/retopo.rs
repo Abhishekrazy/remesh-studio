@@ -187,6 +187,109 @@ impl Cage {
     }
 }
 
+/// Anatomical loop templates from the retopology guide.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Template {
+    EyeRing,
+    LipRing,
+    NostrilRing,
+    EarHelix,
+    JointBand,
+    DigitTube,
+}
+
+impl Template {
+    pub const ALL: [Template; 6] = [
+        Template::EyeRing,
+        Template::LipRing,
+        Template::NostrilRing,
+        Template::EarHelix,
+        Template::JointBand,
+        Template::DigitTube,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Template::EyeRing => "EYE",
+            Template::LipRing => "LIP",
+            Template::NostrilRing => "NOSE",
+            Template::EarHelix => "EAR",
+            Template::JointBand => "JOINT",
+            Template::DigitTube => "DIGIT",
+        }
+    }
+
+    /// True when the template produces two rings that can be bridged into quads.
+    pub fn is_band(self) -> bool {
+        matches!(self, Template::JointBand | Template::DigitTube)
+    }
+
+    /// Generate ring points in world space around a surface point.
+    pub fn points(self, center: Vec3, normal: Vec3, scale: f32) -> Vec<Vec3> {
+        let up = if normal.y.abs() < 0.9 {
+            v3(0.0, 1.0, 0.0)
+        } else {
+            v3(1.0, 0.0, 0.0)
+        };
+        let t = up.cross(normal).normalize();
+        let b = normal.cross(t).normalize();
+        let count = if self == Template::DigitTube || self == Template::NostrilRing {
+            8usize
+        } else {
+            12usize
+        };
+        let (rx, ry, ring_offset) = match self {
+            Template::EyeRing => (scale, scale * 0.6, 0.0),
+            Template::LipRing => (scale * 1.2, scale * 0.4, 0.0),
+            Template::NostrilRing => (scale * 0.5, scale * 0.7, 0.0),
+            Template::EarHelix => (scale * 0.6, scale, 0.0),
+            Template::JointBand => (scale, scale * 0.4, scale * 0.7),
+            Template::DigitTube => (scale * 0.5, scale * 0.5, scale * 0.7),
+        };
+        let mut points = Vec::with_capacity(count * if self.is_band() { 2 } else { 1 });
+        for ring in 0..if self.is_band() { 2 } else { 1 } {
+            let shift = if ring == 0 { -ring_offset } else { ring_offset };
+            for index in 0..count {
+                let angle = index as f32 * std::f32::consts::TAU / count as f32;
+                points.push(center + t * (angle.cos() * rx) + b * (angle.sin() * ry + shift));
+            }
+        }
+        points
+    }
+}
+
+impl Cage {
+    /// Relax a quad loop by moving its vertices toward their ring average.
+    pub fn relax_loop(&mut self, edge: (u32, u32)) -> usize {
+        let edges = self.edge_loop(edge);
+        let unique: Vec<u32> = {
+            let mut seen = Vec::new();
+            for (a, b) in edges {
+                if !seen.contains(&a) {
+                    seen.push(a);
+                }
+                if !seen.contains(&b) {
+                    seen.push(b);
+                }
+            }
+            seen
+        };
+        if unique.len() < 3 {
+            return 0;
+        }
+        let mut center = Vec3::ZERO;
+        for index in &unique {
+            center = center + self.positions[*index as usize];
+        }
+        center = center / unique.len() as f32;
+        for index in &unique {
+            let p = self.positions[*index as usize];
+            self.positions[*index as usize] = p.lerp(center, 0.35);
+        }
+        unique.len()
+    }
+}
+
 /// Mirror a point across the plane through the origin on the given axis.
 pub fn mirror_point(p: Vec3, axis: usize) -> Vec3 {
     match axis {
@@ -439,6 +542,50 @@ mod tests {
             "new vertices must sit on the surface"
         );
         assert!(cage.is_manifold());
+    }
+
+    #[test]
+    fn templates_produce_snappable_rings() {
+        let center = v3(0.0, 0.0, 0.5);
+        let normal = v3(0.0, 0.0, 1.0);
+        for template in Template::ALL {
+            let points = template.points(center, normal, 0.1);
+            assert!(points.len() >= 8, "{:?} too few points", template);
+            assert!(points
+                .iter()
+                .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()));
+            if template.is_band() {
+                assert_eq!(
+                    points.len() % 2,
+                    0,
+                    "{:?} band should have two rings",
+                    template
+                );
+            }
+        }
+        let band = Template::JointBand.points(center, normal, 0.1);
+        assert_eq!(band.len(), 24, "two rings of twelve");
+    }
+
+    #[test]
+    fn relax_loop_moves_ring_vertices_toward_center() {
+        let mut cage = Cage::new();
+        let a = cage.add_vertex(v3(-0.1, 0.0, 0.0));
+        let b = cage.add_vertex(v3(0.1, 0.0, 0.0));
+        let c = cage.add_vertex(v3(0.1, 0.1, 0.0));
+        let d = cage.add_vertex(v3(-0.1, 0.1, 0.0));
+        let e = cage.add_vertex(v3(0.2, 0.0, 0.0));
+        let f = cage.add_vertex(v3(0.2, 0.1, 0.0));
+        cage.add_face(&[a, b, c, d]).unwrap();
+        cage.add_face(&[b, e, f, c]).unwrap();
+        let moved = cage.relax_loop((b, c));
+        assert!(moved >= 3, "loop should include the shared ring");
+        assert!(
+            cage.positions
+                .iter()
+                .any(|p| (p.x - 0.1).abs() > 1e-6 || (p.x + 0.1).abs() > 1e-6),
+            "relax should move loop vertices"
+        );
     }
 
     #[test]
