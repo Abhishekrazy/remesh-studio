@@ -30,6 +30,8 @@ pub struct Params {
     /// Explicit grid resolution along the longest axis. 0 = auto.
     pub resolution: u32,
     pub smooth_iterations: u32,
+    /// Mirror the input across this axis (0=X, 1=Y, 2=Z) before remeshing.
+    pub symmetry: Option<usize>,
 }
 
 impl Default for Params {
@@ -38,6 +40,7 @@ impl Default for Params {
             target_quads: 20_000,
             resolution: 0,
             smooth_iterations: 2,
+            symmetry: None,
         }
     }
 }
@@ -92,6 +95,16 @@ pub fn remesh(positions: &[Vec3], tris: &[[u32; 3]], params: &Params) -> Result<
         return Err("Input mesh has no triangles.".into());
     }
     let started = Timer::now();
+
+    // Mirror the source across its bounding-box centre so the extracted SDF is
+    // symmetric. This is cheaper and more robust than symmetrising afterwards:
+    // the dual contour and crease planes are solved on the combined surface.
+    let (work_positions, work_tris) = match params.symmetry {
+        Some(axis) => symmetrize_input(positions, tris, axis),
+        None => (positions.to_vec(), tris.to_vec()),
+    };
+    let positions = &work_positions;
+    let tris = &work_tris;
 
     let (min, max) = bounds(positions);
     let extent = max - min;
@@ -192,6 +205,32 @@ fn bounds(points: &[Vec3]) -> (Vec3, Vec3) {
         max.z = max.z.max(p.z);
     }
     (min, max)
+}
+
+/// Duplicate a mesh with its mirror across the bounding-box centre plane.
+fn symmetrize_input(
+    positions: &[Vec3],
+    tris: &[[u32; 3]],
+    axis: usize,
+) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let (min, max) = bounds(positions);
+    let center = (min + max) * 0.5;
+    let mut out = positions.to_vec();
+    let offset = positions.len() as u32;
+    for p in positions {
+        let mut mirrored = *p;
+        match axis {
+            0 => mirrored.x = 2.0 * center.x - p.x,
+            1 => mirrored.y = 2.0 * center.y - p.y,
+            _ => mirrored.z = 2.0 * center.z - p.z,
+        }
+        out.push(mirrored);
+    }
+    let mut faces = tris.to_vec();
+    for t in tris {
+        faces.push([t[0] + offset, t[2] + offset, t[1] + offset]);
+    }
+    (out, faces)
 }
 
 fn surface_area(points: &[Vec3], tris: &[[u32; 3]]) -> f32 {
@@ -1025,6 +1064,7 @@ mod tests {
                 target_quads: 2_000,
                 resolution: 0,
                 smooth_iterations: 2,
+                symmetry: None,
             },
         )
         .expect("remesh should succeed");
@@ -1063,6 +1103,7 @@ mod tests {
                 target_quads: 1_500,
                 resolution: 0,
                 smooth_iterations: 1,
+                symmetry: None,
             },
         )
         .expect("inverted input should still remesh");
@@ -1104,6 +1145,7 @@ mod tests {
                 target_quads: 1_500,
                 resolution: 24,
                 smooth_iterations: 1,
+                symmetry: None,
             },
         )
         .expect("cube should remesh");
@@ -1150,6 +1192,7 @@ mod tests {
                 target_quads: 1_500,
                 resolution: 64,
                 smooth_iterations: 0,
+                symmetry: None,
             },
         )
         .expect("cube should remesh");
@@ -1175,6 +1218,44 @@ mod tests {
             out.stats.deviation_mean < 0.001,
             "QEF vertices should sit on the input surface"
         );
+    }
+
+    #[test]
+    fn symmetry_option_produces_a_mirrored_mesh() {
+        let (mut positions, tris) = sphere(32, 16, 0.5);
+        // Break the symmetry of the source.
+        positions[0] = positions[0] + v3(0.12, 0.05, -0.07);
+        let out = remesh(
+            &positions,
+            &tris,
+            &Params {
+                target_quads: 3_000,
+                resolution: 0,
+                smooth_iterations: 1,
+                symmetry: Some(0),
+            },
+        )
+        .expect("symmetric remesh");
+        // Bounding box centre of the output is the mirror plane.
+        let mut lo = out.positions[0];
+        let mut hi = out.positions[0];
+        for p in &out.positions {
+            lo = lo.min_comp(*p);
+            hi = hi.max_comp(*p);
+        }
+        let center_x = (lo.x + hi.x) * 0.5;
+        let mut matched = 0usize;
+        for p in &out.positions {
+            let mirror = 2.0 * center_x - p.x;
+            if out.positions.iter().any(|q| {
+                (q.x - mirror).abs() < 0.05 && (q.y - p.y).abs() < 0.05 && (q.z - p.z).abs() < 0.05
+            }) {
+                matched += 1;
+            }
+        }
+        let ratio = matched as f32 / out.positions.len() as f32;
+        eprintln!("symmetry match ratio: {:.3}", ratio);
+        assert!(ratio > 0.9, "remesh should be symmetric, got {ratio:.3}");
     }
 
     #[test]

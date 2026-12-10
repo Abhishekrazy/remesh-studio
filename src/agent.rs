@@ -39,6 +39,7 @@ impl Plan {
             target_quads: self.target_quads.clamp(50, 400_000),
             resolution: self.resolution.min(320),
             smooth_iterations: self.smooth_iterations.min(8),
+            symmetry: None,
         }
     }
 }

@@ -1128,6 +1128,22 @@ impl RemeshApp {
             },
         );
 
+        style::section(ui, "Symmetry");
+        let mut mirrored = self.params.symmetry.is_some();
+        if style::toggle_row(ui, "Mirror source", &mut mirrored) {
+            self.params.symmetry = if mirrored {
+                Some(self.symmetry_axis)
+            } else {
+                None
+            };
+        }
+        if mirrored {
+            if let Some(index) = style::segment(ui, &["X", "Y", "Z"], self.symmetry_axis, true) {
+                self.symmetry_axis = index;
+                self.params.symmetry = Some(index);
+            }
+        }
+
         style::section(ui, "Manual");
         ui.horizontal_wrapped(|ui| {
             for (label, value) in [("8K", 8_000u32), ("25K", 25_000), ("60K", 60_000)] {

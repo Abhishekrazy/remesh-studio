@@ -68,15 +68,24 @@ Verification at end of round 5: 50/50 unit tests, native and wasm builds.
 | 18 | Region templates + loop editing | `retopo::Template` (EYE/LIP/NOSE/EAR/JOINT/DIGIT) stamps snapped rings/bands at the last corner, two-ring templates bridge into quads; `Cage::relax_loop` with Retopo-tab buttons; 2 new tests |
 | 21 | Seam-aware UV representation | `UvMesh` duplicates vertices per face so seams are representable; planar unwrap test checks 36 seam-split corners and GLB `TEXCOORD_0` round trip |
 
-Verification: **52/52 unit tests pass**; `cargo fmt --check` clean; native build
-passes. Latest commit: `adcb87e`, pushed to main.
+Verification at end of round 6: 52/52 unit tests, native and wasm builds.
+
+## Goal round 7 (2026-12-11, continued)
+
+- **12 (partial)** Symmetry remeshing: `Params::symmetry` mirrors the source
+  across its bounding-box centre before SDF construction; Remesh-tab toggle and
+  `--symmetry x|y|z` CLI; 100% mirrored-vertex match test on a perturbed sphere.
+  **Adaptive octree / density mask still open** — note added to the Kanban card.
+
+Verification: **53/53 unit tests pass**; `cargo fmt --check` clean; native and
+wasm builds pass. Latest commit pending at end of round.
 
 ## In progress / next
 
 - **2** Field-aligned remeshing epic — QEF, field metrics, quad extraction, UI
-  selector and benchmark landed. Next: **12** adaptive octree / density mask /
-  symmetry. Extraction is still a triangle-pair merge approximation, not full
-  Instant Meshes zero-jump tracing; that upgrade remains on the roadmap.
+  selector, benchmark and symmetry landed. Next: adaptive octree / density mask.
+  Extraction is still a triangle-pair merge approximation, not full Instant
+  Meshes zero-jump tracing; that upgrade remains on the roadmap.
 - **3** Retopology — core, quad draw, heatmap, symmetry, guides, templates and
   model guide landed. The major tool set is complete.
 - **4** UV — planar/cylindrical/LSCM, seam-split mesh and GLB UV export done.

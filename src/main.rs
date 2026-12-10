@@ -134,7 +134,7 @@ struct Cli {
 }
 
 const USAGE: &str = "usage:
-  remesh-studio --headless <in.obj> <out.obj> [--quads N] [--resolution N] [--smooth N] [--unwrap planar|cylindrical|lscm] [--json]
+  remesh-studio --headless <in.obj> <out.obj> [--quads N] [--resolution N] [--smooth N] [--symmetry x|y|z] [--unwrap planar|cylindrical|lscm] [--json]
   remesh-studio --headless <in.obj> <out.obj> --ai \"prompt\" [--llm-base URL] [--llm-model M] [--llm-key K] [--iterations N] [--json]
   remesh-studio --headless --batch <dir> [--out <dir>] [--log <file>] [--ai \"prompt\"] [--llm-base URL] [--quads N]
   remesh-studio --mcp                          # MCP server over stdin/stdout
@@ -215,6 +215,14 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                     .get(i)
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(iterations);
+            }
+            "--symmetry" => {
+                params.symmetry = Some(match args.get(i + 1).map(String::as_str) {
+                    Some("y") => 1,
+                    Some("z") => 2,
+                    _ => 0,
+                });
+                i += 1;
             }
             "--unwrap" => {
                 unwrap = Some(match args.get(i + 1).map(String::as_str) {
