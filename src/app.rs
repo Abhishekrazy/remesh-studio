@@ -384,7 +384,7 @@ impl RemeshApp {
                 };
                 let spacing = diagonal / params.target_quads.max(100) as f32 * 2.0;
                 let frame = FrameField::build(&positions, &tris, spacing, 0.5, 16, 6);
-                let out = frame.extract_quads(&positions, &tris);
+                let out = frame.extract_field_quads(&positions, &tris);
                 let mut mesh = Mesh {
                     label: label.clone(),
                     positions: out.positions,
@@ -1472,7 +1472,7 @@ impl RemeshApp {
         let (min, max) = mesh.bounds();
         let spacing = (max - min).length().max(1e-4) / 40.0;
         let frame = FrameField::build(&mesh.positions, &mesh.tris, spacing, 0.5, 16, 6);
-        let out = frame.extract_quads(&mesh.positions, &mesh.tris);
+        let out = frame.extract_field_quads(&mesh.positions, &mesh.tris);
         match mesh::save_quad_obj(&out.positions, &out.quads, &target) {
             Ok(()) => {
                 self.status = format!(

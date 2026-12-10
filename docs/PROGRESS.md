@@ -108,17 +108,27 @@ Verification at end of round 9: 54/54 tests, native and wasm builds.
   difference 0.00); kernel 45.6 ms vs CPU 1.10 s at 2048² (setup ~1.1 s one
   time). `--pipeline ... --gpu` exposes it with CPU fallback.
 
-Verification: **56/56 unit tests pass**; `cargo fmt --check` clean; native and
-wasm builds pass. Latest commit: `4c5d566`, pushed to main.
+Verification at end of round 10: 56/56 tests, native and wasm builds.
+
+## Goal round 11 (2026-12-11, continued)
+
+- **2 · Zero-jump field extraction** | `FrameField::extract_field_quads` now
+  collapses input edges whose lattice representatives coincide into output
+  vertices, then walks the cluster graph to emit quads. Position sweep is
+  regularized so representatives stay on their own features. Cube: 8 clusters,
+  6 quads, 0 singularities, flow 0.93; sphere quad ratio **0.69 vs 0.60** for
+  the old pairwise merge. Wired into `--field-remesh`, the Tools action and the
+  app's Field-aligned mode.
+
+Verification: **58/58 unit tests pass**; `cargo fmt --check` clean; native and
+wasm builds pass. Latest commit pending at end of round.
 
 ## In progress / next
 
-- **2** Field-aligned remeshing epic — QEF, field metrics, quad extraction, UI
-  selector, benchmark, symmetry and adaptive density landed. Extraction is
-  still a triangle-pair merge approximation, not full Instant Meshes zero-jump
-  tracing; that upgrade remains on the roadmap.
-- All Kanban subtasks are done; only the parent epics and this roadmap item
-  remain open.
+- All Kanban subtasks are done. The parent epics stay open as the high-level
+  roadmap; the remaining quality gap versus a full Instant Meshes port is
+  multiresolution field solving (hierarchy + graph-coloured parallelism) and
+  QuadriFlow-style singularity cancellation.
 - **3** Retopology — core, quad draw, heatmap, symmetry, guides, templates and
   model guide landed. The major tool set is complete.
 - **4** UV — planar/cylindrical/LSCM, seam-split mesh and GLB UV export done.

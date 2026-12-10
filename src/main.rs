@@ -753,7 +753,7 @@ fn run_benchmark(path: &str) {
     let diagonal = (max - min).length().max(1e-4);
     let spacing = diagonal / remesh::Params::default().target_quads.max(100) as f32 * 2.0;
     let frame = field::FrameField::build(&mesh.positions, &mesh.tris, spacing, 0.5, 16, 6);
-    let field_out = frame.extract_quads(&mesh.positions, &mesh.tris);
+    let field_out = frame.extract_field_quads(&mesh.positions, &mesh.tris);
     let field_seconds = started.seconds();
 
     println!("Benchmark: {path}");
@@ -814,7 +814,7 @@ fn run_field_remesh(args: &[String]) {
     let diagonal = (max - min).length().max(1e-4);
     let spacing = diagonal / 40.0;
     let frame = field::FrameField::build(&mesh.positions, &mesh.tris, spacing, 0.5, 16, 6);
-    let out = frame.extract_quads(&mesh.positions, &mesh.tris);
+    let out = frame.extract_field_quads(&mesh.positions, &mesh.tris);
     if let Err(err) = mesh::save_quad_obj(&out.positions, &out.quads, std::path::Path::new(output))
     {
         eprintln!("{err}");

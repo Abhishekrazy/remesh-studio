@@ -607,7 +607,7 @@ pub fn gpu_bake_timed(
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
-        device.poll(wgpu::PollType::Wait {
+        let _ = device.poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         });

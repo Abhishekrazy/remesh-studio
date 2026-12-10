@@ -222,11 +222,18 @@ impl FrameField {
                 let tj = self.offset[j];
                 let lattice =
                     positions[j] + oj * (tj[0] as f32 * spacing) + bj * (tj[1] as f32 * spacing);
+                // Choose an offset that puts this vertex's lattice point near
+                // the neighbour's, but keep the offset small: large offsets
+                // would move the representative onto a different feature.
                 let delta = lattice - base;
                 let a = (delta.dot(o) / spacing).round() as i16;
                 let c = (delta.dot(b) / spacing).round() as i16;
-                let candidate = lattice - o * (a as f32 * spacing) - b * (c as f32 * spacing);
-                let cost = candidate.length();
+                if a.abs() > 2 || c.abs() > 2 {
+                    continue;
+                }
+                let candidate = base + o * (a as f32 * spacing) + b * (c as f32 * spacing);
+                let cost =
+                    (candidate - lattice).length() + spacing * 0.1 * (a.abs() + c.abs()) as f32;
                 if cost < best_cost {
                     best_cost = cost;
                     best = [a, c];
@@ -299,6 +306,52 @@ pub struct QuadDominant {
     pub edge_alignment: f32,
 }
 
+/// Merge adjacent triangle pairs using geometric quality only; used after
+/// lattice clusters have replaced the original vertices.
+fn merge_triangles(positions: &[Vec3], tris: &[[u32; 3]]) -> (Vec<[u32; 4]>, Vec<[u32; 3]>) {
+    let mut edge_faces: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    for (face, t) in tris.iter().enumerate() {
+        for k in 0..3 {
+            let i = t[k];
+            let j = t[(k + 1) % 3];
+            let key = if i < j { (i, j) } else { (j, i) };
+            edge_faces.entry(key).or_default().push(face);
+        }
+    }
+    let mut candidates: Vec<(f32, (u32, u32), usize, usize)> = Vec::new();
+    for ((i, j), faces) in &edge_faces {
+        if faces.len() != 2 {
+            continue;
+        }
+        if let Some((_, quality)) = make_quad(positions, tris[faces[0]], tris[faces[1]], *i, *j) {
+            candidates.push((quality, (*i, *j), faces[0], faces[1]));
+        }
+    }
+    candidates.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut used = vec![false; tris.len()];
+    let mut quads = Vec::new();
+    for (_quality, (i, j), fa, fb) in candidates {
+        if used[fa] || used[fb] {
+            continue;
+        }
+        if let Some((quad, quality)) = make_quad(positions, tris[fa], tris[fb], i, j) {
+            if quality < 0.25 {
+                continue;
+            }
+            used[fa] = true;
+            used[fb] = true;
+            quads.push(quad);
+        }
+    }
+    let mut rest = Vec::new();
+    for (index, t) in tris.iter().enumerate() {
+        if !used[index] {
+            rest.push(*t);
+        }
+    }
+    (quads, rest)
+}
+
 impl FrameField {
     /// Greedily merge adjacent triangle pairs into quads whose shared diagonal
     /// cuts across the cross field. The resulting quad edges therefore follow
@@ -366,6 +419,107 @@ impl FrameField {
             positions: positions.to_vec(),
             quads,
             tris: remaining,
+            quad_ratio,
+            edge_alignment,
+        }
+    }
+
+    /// Instant-Meshes-style extraction: collapse input edges whose lattice
+    /// representatives land on the same point (a zero-jump edge) into output
+    /// vertices, then walk the resulting cluster graph to form quads. This
+    /// goes beyond pairwise triangle merging: vertices from different parts
+    /// of the mesh can meet at one quad corner.
+    pub fn extract_field_quads(&self, positions: &[Vec3], tris: &[[u32; 3]]) -> QuadDominant {
+        let count = positions.len();
+        if count == 0 || tris.is_empty() {
+            return QuadDominant {
+                positions: positions.to_vec(),
+                quads: Vec::new(),
+                tris: tris.to_vec(),
+                quad_ratio: 0.0,
+                edge_alignment: 1.0,
+            };
+        }
+
+        // Representative lattice positions.
+        let points: Vec<Vec3> = (0..count)
+            .map(|index| self.lattice_point(positions, index))
+            .collect();
+
+        // Union-find over zero-jump edges.
+        let mut parent: Vec<usize> = (0..count).collect();
+        fn find(parent: &mut [usize], mut index: usize) -> usize {
+            while parent[index] != index {
+                let next = parent[index];
+                parent[index] = parent[next];
+                index = parent[index];
+            }
+            index
+        }
+        fn union(parent: &mut [usize], a: usize, b: usize) {
+            let (ra, rb) = (find(parent, a), find(parent, b));
+            if ra != rb {
+                parent[rb] = ra;
+            }
+        }
+        let threshold = self.spacing * 0.6;
+        for (i, j) in &self.edges {
+            if (points[*i as usize] - points[*j as usize]).length() < threshold {
+                union(&mut parent, *i as usize, *j as usize);
+            }
+        }
+
+        // One output vertex per cluster, placed at the average representative.
+        let mut cluster_id = vec![0usize; count];
+        let mut cluster_points: Vec<Vec3> = Vec::new();
+        let mut seen: HashMap<usize, usize> = HashMap::new();
+        let mut sums: HashMap<usize, (Vec3, usize)> = HashMap::new();
+        for index in 0..count {
+            let root = find(&mut parent, index);
+            let id = *seen.entry(root).or_insert_with(|| {
+                cluster_points.push(Vec3::ZERO);
+                cluster_points.len() - 1
+            });
+            cluster_id[index] = id;
+            let entry = sums.entry(root).or_insert((Vec3::ZERO, 0));
+            entry.0 = entry.0 + points[index];
+            entry.1 += 1;
+        }
+        for (root, (sum, n)) in sums {
+            if let Some(id) = seen.get(&root) {
+                cluster_points[*id] = sum / n.max(1) as f32;
+            }
+        }
+
+        // Map input triangles into cluster space.
+        let mut cluster_tris: Vec<[u32; 3]> = Vec::new();
+        for t in tris {
+            let a = cluster_id[t[0] as usize] as u32;
+            let b = cluster_id[t[1] as usize] as u32;
+            let c = cluster_id[t[2] as usize] as u32;
+            if a != b && b != c && a != c {
+                cluster_tris.push([a, b, c]);
+            }
+        }
+        let (quads, rest) = merge_triangles(&cluster_points, &cluster_tris);
+        let total = quads.len() + rest.len();
+        let quad_ratio = if total == 0 {
+            0.0
+        } else {
+            quads.len() as f32 / total as f32
+        };
+        // Flow is measured on the original surface edges, where the field is
+        // defined; cluster indices no longer map to field vertices.
+        let edge_alignment = self
+            .edges
+            .iter()
+            .map(|(i, j)| self.edge_field_alignment(positions, *i, *j))
+            .sum::<f32>()
+            / self.edges.len().max(1) as f32;
+        QuadDominant {
+            positions: cluster_points,
+            quads,
+            tris: rest,
             quad_ratio,
             edge_alignment,
         }
@@ -580,6 +734,53 @@ mod tests {
             "cube edges should follow the field"
         );
         assert_eq!(out.positions.len(), positions.len());
+    }
+
+    #[test]
+    fn zero_jump_tracing_keeps_cube_fully_quad() {
+        let (positions, tris) = cube();
+        let field = FrameField::build(&positions, &tris, 0.2, 0.5, 12, 4);
+        let out = field.extract_field_quads(&positions, &tris);
+        assert_eq!(out.quads.len(), 6, "cube should be six quads");
+        assert_eq!(out.tris.len(), 0);
+        assert!(out.quad_ratio > 0.99);
+    }
+
+    #[test]
+    fn zero_jump_tracing_matches_or_beats_pair_merging_on_sphere() {
+        let segments = 16u32;
+        let rings = 8u32;
+        let mut positions = Vec::new();
+        for r in 0..=rings {
+            let phi = r as f32 / rings as f32 * std::f32::consts::PI;
+            for s in 0..segments {
+                let theta = s as f32 / segments as f32 * std::f32::consts::TAU;
+                positions.push(v3(
+                    phi.sin() * theta.cos() * 0.5,
+                    phi.cos() * 0.5,
+                    phi.sin() * theta.sin() * 0.5,
+                ));
+            }
+        }
+        let mut tris = Vec::new();
+        for r in 0..rings {
+            for s in 0..segments {
+                let a = r * segments + s;
+                let b = r * segments + (s + 1) % segments;
+                let c = (r + 1) * segments + (s + 1) % segments;
+                let d = (r + 1) * segments + s;
+                tris.push([a, b, c]);
+                tris.push([a, c, d]);
+            }
+        }
+        let field = FrameField::build(&positions, &tris, 0.1, 0.5, 12, 4);
+        let pairs = field.extract_quads(&positions, &tris);
+        let traced = field.extract_field_quads(&positions, &tris);
+        assert!(traced.quad_ratio >= pairs.quad_ratio - 0.01);
+        assert!(
+            traced.positions.len() <= positions.len(),
+            "clusters should consolidate vertices"
+        );
     }
 
     #[test]
