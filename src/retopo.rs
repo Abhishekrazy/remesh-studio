@@ -182,6 +182,41 @@ impl Surface {
         }
     }
 
+    /// First triangle hit by a camera ray (Möller–Trumbore).
+    pub fn raycast(&self, origin: Vec3, direction: Vec3) -> Option<Vec3> {
+        let mut best = f32::INFINITY;
+        let mut point = None;
+        for t in &self.tris {
+            let a = self.positions[t[0] as usize];
+            let b = self.positions[t[1] as usize];
+            let c = self.positions[t[2] as usize];
+            let edge1 = b - a;
+            let edge2 = c - a;
+            let pvec = direction.cross(edge2);
+            let det = edge1.dot(pvec);
+            if det.abs() < 1e-9 {
+                continue;
+            }
+            let inv = 1.0 / det;
+            let tvec = origin - a;
+            let u = tvec.dot(pvec) * inv;
+            if !(0.0..=1.0).contains(&u) {
+                continue;
+            }
+            let qvec = tvec.cross(edge1);
+            let v = direction.dot(qvec) * inv;
+            if v < 0.0 || u + v > 1.0 {
+                continue;
+            }
+            let distance = edge2.dot(qvec) * inv;
+            if distance > 0.0 && distance < best {
+                best = distance;
+                point = Some(a + edge1 * u + edge2 * v);
+            }
+        }
+        point
+    }
+
     /// Closest point and outward-ish normal, with a normal-direction offset.
     pub fn snap(&self, p: Vec3, offset: f32) -> Vec3 {
         let (point, normal) = self.closest(p);

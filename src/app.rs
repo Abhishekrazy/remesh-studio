@@ -21,6 +21,7 @@ use crate::gpu::{GpuMesh, GpuView, RenderMode, ViewSettings};
 use crate::llm::LlmConfig;
 use crate::mesh::{self, Mesh};
 use crate::remesh::{self, Params, Stats};
+use crate::retopo;
 use crate::style;
 
 const STUDIO_LIGHT: ([f32; 3], [f32; 3]) = ([0.93, 0.94, 0.96], [0.79, 0.81, 0.85]);
@@ -60,16 +61,18 @@ enum Tab {
     Background,
     Animate,
     Tools,
+    Retopo,
     Export,
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str); 6] = [
+    const ALL: [(Tab, &'static str); 7] = [
         (Tab::Remesh, "REMESH"),
         (Tab::View, "VIEW"),
         (Tab::Background, "BACKGROUND"),
         (Tab::Animate, "ANIMATE"),
         (Tab::Tools, "TOOLS"),
+        (Tab::Retopo, "RETOPO"),
         (Tab::Export, "EXPORT"),
     ];
 
@@ -80,7 +83,8 @@ impl Tab {
             Tab::Background => 2,
             Tab::Animate => 3,
             Tab::Tools => 4,
-            Tab::Export => 5,
+            Tab::Retopo => 5,
+            Tab::Export => 6,
         }
     }
 
@@ -90,7 +94,8 @@ impl Tab {
             2 => Tab::Background,
             3 => Tab::Animate,
             4 => Tab::Tools,
-            5 => Tab::Export,
+            5 => Tab::Retopo,
+            6 => Tab::Export,
             _ => Tab::Remesh,
         }
     }
@@ -102,6 +107,7 @@ impl Tab {
             Tab::Background => "Background",
             Tab::Animate => "Animation",
             Tab::Tools => "Tools",
+            Tab::Retopo => "Retopology",
             Tab::Export => "Export",
         }
     }
@@ -113,6 +119,7 @@ impl Tab {
             Tab::Background => "Studio backdrop, colours and lighting.",
             Tab::Animate => "Spin the model for a turntable pass.",
             Tab::Tools => "Inspection helpers and agent hand-off.",
+            Tab::Retopo => "Draw quad loops directly on the high-poly surface.",
             Tab::Export => "Write the result as STL, GLB or OBJ.",
         }
     }
@@ -167,6 +174,10 @@ pub struct RemeshApp {
     screenshot_requested: bool,
     started: std::time::Instant,
     fps: f32,
+    cage: retopo::Cage,
+    surface: Option<retopo::Surface>,
+    retopo_pending: Vec<u32>,
+    snap_offset: f32,
 }
 
 impl RemeshApp {
@@ -238,6 +249,10 @@ impl RemeshApp {
             screenshot_requested: false,
             started: std::time::Instant::now(),
             fps: 0.0,
+            cage: retopo::Cage::new(),
+            surface: None,
+            retopo_pending: Vec::new(),
+            snap_offset: 0.001,
         };
 
         if let Ok(path) = std::env::var("REMESH_OPEN") {
@@ -254,6 +269,7 @@ impl RemeshApp {
                 "background" => Tab::Background,
                 "animate" => Tab::Animate,
                 "tools" => Tab::Tools,
+                "retopo" => Tab::Retopo,
                 "export" => Tab::Export,
                 _ => Tab::Remesh,
             };
@@ -412,6 +428,9 @@ impl RemeshApp {
                         fmt_int(mesh.tri_count()),
                         fmt_int(mesh.vert_count())
                     );
+                    self.surface = Some(retopo::Surface::new(&mesh));
+                    self.cage = retopo::Cage::new();
+                    self.retopo_pending.clear();
                     self.original = Some(mesh);
                     self.original_gpu = Some(gpu);
                     self.result = None;
@@ -776,6 +795,7 @@ impl RemeshApp {
                 Tab::Background => self.background_tab(ui),
                 Tab::Animate => self.animate_tab(ui),
                 Tab::Tools => self.tools_tab(ui),
+                Tab::Retopo => self.retopo_tab(ui),
                 Tab::Export => self.export_tab(ui),
             });
 
@@ -1263,6 +1283,193 @@ impl RemeshApp {
         }
     }
 
+    fn retopo_tab(&mut self, ui: &mut egui::Ui) {
+        style::section(ui, "Reference");
+        if self.surface.is_some() {
+            style::hint(
+                ui,
+                "High-poly is locked. Click in the viewport to place snapped vertices.",
+            );
+        } else {
+            style::hint(ui, "Open a mesh first to start a retopology cage.");
+        }
+
+        style::section(ui, "Draw");
+        let mut offset = self.snap_offset;
+        if style::slider_row(ui, "Surface offset", &mut offset, 0.0..=0.02, "", 3) {
+            self.snap_offset = offset;
+        }
+        ui.add_space(8.0);
+        style::hint(
+            ui,
+            "Every fourth click closes a quad. Pending corners are circled in the viewport.",
+        );
+        ui.add_space(6.0);
+        style::micro(
+            ui,
+            format!(
+                "{} quads  ·  {} verts  ·  {} pending",
+                self.cage.quad_count(),
+                self.cage.positions.len(),
+                self.retopo_pending.len()
+            ),
+        );
+
+        ui.add_space(8.0);
+        if style::button_sized(
+            ui,
+            "Extrude last edge",
+            style::Kind::Ghost,
+            self.retopo_pending.len() >= 2 && self.surface.is_some(),
+            ui.available_width(),
+            34.0,
+        )
+        .clicked()
+        {
+            self.extrude_pending();
+        }
+        ui.add_space(6.0);
+        if style::button_sized(
+            ui,
+            "Trace edge loop",
+            style::Kind::Ghost,
+            self.retopo_pending.len() >= 2,
+            ui.available_width(),
+            34.0,
+        )
+        .clicked()
+        {
+            let len = self.retopo_pending.len();
+            let edge = (self.retopo_pending[len - 2], self.retopo_pending[len - 1]);
+            let loop_edges = self.cage.edge_loop(edge);
+            self.status = format!("Edge loop: {} edges", loop_edges.len());
+        }
+
+        ui.add_space(12.0);
+        if style::button_sized(
+            ui,
+            "Clear cage",
+            style::Kind::Ghost,
+            true,
+            ui.available_width(),
+            34.0,
+        )
+        .clicked()
+        {
+            self.cage = retopo::Cage::new();
+            self.retopo_pending.clear();
+            self.status = "Retopo cage cleared".into();
+        }
+        ui.add_space(6.0);
+        if style::button_sized(
+            ui,
+            "Save cage OBJ",
+            style::Kind::Primary,
+            self.cage.quad_count() > 0,
+            ui.available_width(),
+            36.0,
+        )
+        .clicked()
+        {
+            self.save_cage();
+        }
+    }
+
+    fn add_retopo_vertex(&mut self, point: crate::math::Vec3) {
+        let Some(surface) = self.surface.as_ref() else {
+            self.status = "Open a mesh first.".into();
+            return;
+        };
+        let index = self.cage.add_vertex(surface.snap(point, self.snap_offset));
+        self.retopo_pending.push(index);
+        if self.retopo_pending.len() >= 4 {
+            let p = self.retopo_pending.clone();
+            if let Err(err) = self.cage.add_face(&[p[0], p[1], p[3], p[2]]) {
+                self.status = format!("Retopo face rejected: {err}");
+            } else {
+                self.status = format!("Retopo quad {} created", self.cage.quad_count());
+            }
+            self.retopo_pending = vec![p[2], p[3]];
+        } else {
+            self.status = format!("Retopo vertex {} placed", self.retopo_pending.len());
+        }
+        self.report = format!("Retopology cage\n===============\n{}\n", self.status);
+    }
+
+    fn extrude_pending(&mut self) {
+        let len = self.retopo_pending.len();
+        if len < 2 {
+            return;
+        }
+        let edge = (self.retopo_pending[len - 2], self.retopo_pending[len - 1]);
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        match self.cage.extrude_edge(edge, surface, self.snap_offset) {
+            Ok(_face) => {
+                let total = self.cage.positions.len() as u32;
+                self.retopo_pending = vec![total.saturating_sub(2), total.saturating_sub(1)];
+                self.status = format!(
+                    "Extruded quad {}  ·  loop continues",
+                    self.cage.quad_count()
+                );
+            }
+            Err(err) => self.status = format!("Extrude failed: {err}"),
+        }
+        self.report = format!("Retopology cage\n===============\n{}\n", self.status);
+    }
+
+    fn save_cage(&mut self) {
+        let Some(path) = dialogs::save_file("retopo_cage.obj", &["obj"]) else {
+            return;
+        };
+        match mesh::save_quad_obj(&self.cage.positions, &self.cage_quads(), &path) {
+            Ok(()) => {
+                self.status = format!(
+                    "Saved {} cage quads  ·  {}",
+                    self.cage.quad_count(),
+                    if self.cage.is_manifold() {
+                        "manifold"
+                    } else {
+                        "check topology"
+                    }
+                )
+            }
+            Err(err) => self.status = format!("Cage save failed: {err}"),
+        }
+    }
+
+    fn cage_quads(&self) -> Vec<[u32; 4]> {
+        self.cage
+            .faces
+            .iter()
+            .filter(|face| face.len() == 4)
+            .map(|face| [face[0], face[1], face[2], face[3]])
+            .collect()
+    }
+
+    fn draw_cage(&self, painter: &egui::Painter, rect: egui::Rect) {
+        let stroke = egui::Stroke::new(1.6, style::accent());
+        for face in &self.cage.faces {
+            for k in 0..face.len() {
+                let a = self.cage.positions[face[k] as usize];
+                let b = self.cage.positions[face[(k + 1) % face.len()] as usize];
+                if let (Some((pa, _)), Some((pb, _))) =
+                    (self.camera.project(a, rect), self.camera.project(b, rect))
+                {
+                    painter.line_segment([pa, pb], stroke);
+                }
+            }
+        }
+        for index in &self.retopo_pending {
+            let p = self.cage.positions[*index as usize];
+            if let Some((screen, _)) = self.camera.project(p, rect) {
+                painter.circle_filled(screen, 5.0, style::accent());
+                painter.circle_stroke(screen, 5.0, egui::Stroke::new(1.2, style::ink()));
+            }
+        }
+    }
+
     fn export_tab(&mut self, ui: &mut egui::Ui) {
         style::section(ui, "Output");
         let has_mesh = self.result.is_some() || self.original.is_some();
@@ -1415,10 +1622,20 @@ impl RemeshApp {
             if delta != egui::Vec2::ZERO {
                 self.camera.pan(delta.x, delta.y, rect.height());
             }
-        } else if response.dragged() {
+        } else if response.dragged() && self.tab != Tab::Retopo {
             let delta = response.drag_delta();
             self.camera.yaw -= delta.x * 0.008;
             self.camera.pitch = (self.camera.pitch + delta.y * 0.008).clamp(-1.45, 1.45);
+        }
+        if self.tab == Tab::Retopo && response.clicked() {
+            if let (Some(pointer), Some(surface)) =
+                (response.interact_pointer_pos(), self.surface.as_ref())
+            {
+                let (origin, direction) = self.camera.ray(pointer, rect);
+                if let Some(point) = surface.raycast(origin, direction) {
+                    self.add_retopo_vertex(point);
+                }
+            }
         }
         if response.hovered() {
             let scroll = ui.ctx().input(|i| i.smooth_scroll_delta.y);
@@ -1468,6 +1685,9 @@ impl RemeshApp {
             self.empty_state(ui, &painter, rect);
         } else {
             self.overlay(&painter, rect);
+        }
+        if self.tab == Tab::Retopo {
+            self.draw_cage(&painter, rect);
         }
     }
 

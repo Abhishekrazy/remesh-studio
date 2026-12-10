@@ -90,6 +90,16 @@ impl OrbitCamera {
     pub fn view_direction(&self, point: Vec3) -> Vec3 {
         (point - self.eye()).normalize()
     }
+
+    /// Camera ray through a screen point: origin and unit direction.
+    pub fn ray(&self, screen: Pos2, rect: Rect) -> (Vec3, Vec3) {
+        let (eye, right, up) = self.basis();
+        let forward = (self.target - eye).normalize();
+        let f = (rect.height() * 0.5) / (self.fov_y * 0.5).tan();
+        let x = (screen.x - rect.center().x) / f;
+        let y = (rect.center().y - screen.y) / f;
+        (eye, (forward + right * x + up * y).normalize())
+    }
 }
 
 #[cfg(test)]
