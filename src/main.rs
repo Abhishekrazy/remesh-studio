@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use remesh_studio::app;
 #[cfg(not(target_arch = "wasm32"))]
+use remesh_studio::gpu_bake;
+#[cfg(not(target_arch = "wasm32"))]
 use remesh_studio::mcp;
 use remesh_studio::{agent, bake, batch, export, field, import, llm, mesh, remesh, uv};
 
@@ -632,7 +634,7 @@ fn run_pipeline(args: &[String]) {
     };
     let (min, max) = low.bounds();
     let ray_distance = (max - min).length().max(1e-4) * 0.02;
-    let maps = bake::bake(&unwrapped, &high, 1024, ray_distance);
+    let maps = bake_maps_for_pipeline(&unwrapped, &high, ray_distance, args);
 
     let obj_path = out_dir.join("model.obj");
     let glb_path = out_dir.join("model.glb");
@@ -675,6 +677,42 @@ fn run_pipeline(args: &[String]) {
         maps.normal.width, maps.normal.height
     );
     println!("pipeline: wrote        {}", out_dir.display());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn bake_maps_for_pipeline(
+    unwrapped: &uv::UvMesh,
+    high: &mesh::Mesh,
+    ray_distance: f32,
+    args: &[String],
+) -> bake::BakeMaps {
+    if args.iter().any(|a| a == "--gpu") {
+        match gpu_bake::gpu_bake_timed(unwrapped, high, 1024, ray_distance) {
+            Ok((maps, timings)) => {
+                println!(
+                    "pipeline: GPU bake {:?} kernel, {:?} setup",
+                    timings.compute, timings.setup
+                );
+                maps
+            }
+            Err(err) => {
+                eprintln!("GPU bake unavailable ({err}); using CPU fallback");
+                bake::bake(unwrapped, high, 1024, ray_distance)
+            }
+        }
+    } else {
+        bake::bake(unwrapped, high, 1024, ray_distance)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn bake_maps_for_pipeline(
+    unwrapped: &uv::UvMesh,
+    high: &mesh::Mesh,
+    ray_distance: f32,
+    _args: &[String],
+) -> bake::BakeMaps {
+    bake::bake(unwrapped, high, 1024, ray_distance)
 }
 
 fn group_int(value: usize) -> String {

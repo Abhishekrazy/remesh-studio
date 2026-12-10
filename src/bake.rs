@@ -163,6 +163,109 @@ impl Bvh {
     }
 }
 
+/// GPU-friendly BVH node. Internal nodes have `left >= 0` and `right` as the
+/// second child; leaves store `-count` in `left` and the triangle offset in
+/// `right`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable, Debug)]
+pub struct FlatNode {
+    pub min: [f32; 3],
+    pub left: i32,
+    pub max: [f32; 3],
+    pub right: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable, Debug)]
+pub struct FlatTri {
+    pub a: [f32; 4],
+    pub b: [f32; 4],
+    pub c: [f32; 4],
+    pub uv0: [f32; 4],
+    pub uv1: [f32; 4],
+}
+
+#[derive(Clone, Debug)]
+pub struct FlatBvh {
+    pub nodes: Vec<FlatNode>,
+    pub tris: Vec<FlatTri>,
+}
+
+impl Bvh {
+    /// Flatten the tree into storage-buffer-friendly arrays.
+    pub fn flatten(&self, uvs: &[[f32; 2]]) -> FlatBvh {
+        let mut nodes = Vec::new();
+        let mut tris = Vec::new();
+        if let Some(root) = self.root.as_ref() {
+            self.flatten_node(root, uvs, &mut nodes, &mut tris);
+        }
+        FlatBvh { nodes, tris }
+    }
+
+    fn flatten_node(
+        &self,
+        node: &Node,
+        uvs: &[[f32; 2]],
+        nodes: &mut Vec<FlatNode>,
+        tris: &mut Vec<FlatTri>,
+    ) -> i32 {
+        let index = nodes.len() as i32;
+        nodes.push(FlatNode {
+            min: [0.0; 3],
+            left: 0,
+            max: [0.0; 3],
+            right: 0,
+        });
+        match node {
+            Node::Split {
+                bounds,
+                left,
+                right,
+            } => {
+                let l = self.flatten_node(left, uvs, nodes, tris);
+                let r = self.flatten_node(right, uvs, nodes, tris);
+                nodes[index as usize] = FlatNode {
+                    min: [bounds.min.x, bounds.min.y, bounds.min.z],
+                    left: l,
+                    max: [bounds.max.x, bounds.max.y, bounds.max.z],
+                    right: r,
+                };
+            }
+            Node::Leaf(indices) => {
+                let start = tris.len() as i32;
+                let mut bounds = Bounds::empty();
+                for index in indices {
+                    let t = self.tris[*index];
+                    let a = self.positions[t[0] as usize];
+                    let b = self.positions[t[1] as usize];
+                    let c = self.positions[t[2] as usize];
+                    bounds.include(a);
+                    bounds.include(b);
+                    bounds.include(c);
+                    let at = |index: u32| -> [f32; 2] {
+                        uvs.get(index as usize).copied().unwrap_or([0.0, 0.0])
+                    };
+                    let (ua, ub, uc) = (at(t[0]), at(t[1]), at(t[2]));
+                    tris.push(FlatTri {
+                        a: [a.x, a.y, a.z, 0.0],
+                        b: [b.x, b.y, b.z, 0.0],
+                        c: [c.x, c.y, c.z, 0.0],
+                        uv0: [ua[0], ua[1], ub[0], ub[1]],
+                        uv1: [uc[0], uc[1], 0.0, 0.0],
+                    });
+                }
+                nodes[index as usize] = FlatNode {
+                    min: [bounds.min.x, bounds.min.y, bounds.min.z],
+                    left: -(indices.len() as i32),
+                    max: [bounds.max.x, bounds.max.y, bounds.max.z],
+                    right: start,
+                };
+            }
+        }
+        index
+    }
+}
+
 /// Ray/AABB slab test. Returns true when the ray reaches the box within `max_t`.
 fn ray_hits_bounds(origin: Vec3, direction: Vec3, bounds: &Bounds, max_t: f32) -> bool {
     let mut t_min = 0.0f32;
@@ -369,7 +472,7 @@ pub fn bake(low: &UvMesh, high: &Mesh, size: u32, max_distance: f32) -> BakeMaps
     }
 }
 
-fn vertex_normals(positions: &[Vec3], tris: &[[u32; 3]]) -> Vec<Vec3> {
+pub(crate) fn vertex_normals(positions: &[Vec3], tris: &[[u32; 3]]) -> Vec<Vec3> {
     let mut normals = vec![Vec3::ZERO; positions.len()];
     for t in tris {
         let a = positions[t[0] as usize];
@@ -383,7 +486,7 @@ fn vertex_normals(positions: &[Vec3], tris: &[[u32; 3]]) -> Vec<Vec3> {
     normals.iter().map(|n| n.normalize()).collect()
 }
 
-fn tangent_frame(
+pub(crate) fn tangent_frame(
     a: Vec3,
     b: Vec3,
     c: Vec3,

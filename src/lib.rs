@@ -21,6 +21,8 @@ pub mod export;
 pub mod field;
 pub mod gltf;
 pub mod gpu;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod gpu_bake;
 pub mod import;
 pub mod llm;
 pub mod math;
