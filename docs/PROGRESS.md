@@ -77,15 +77,27 @@ Verification at end of round 6: 52/52 unit tests, native and wasm builds.
   `--symmetry x|y|z` CLI; 100% mirrored-vertex match test on a perturbed sphere.
   **Adaptive octree / density mask still open** — note added to the Kanban card.
 
-Verification: **53/53 unit tests pass**; `cargo fmt --check` clean; native and
-wasm builds pass. Latest commit pending at end of round.
+Verification at end of round 7: 53/53 tests, native and wasm builds.
+
+## Goal round 8 (2026-12-11, continued)
+
+- **12 · Adaptive density + symmetry (closed)**: `Sdf::active_axes` drops flat
+  grid layers (curvature below a voxel-derived threshold) using the same axis
+  lists for all directions so extraction stays watertight; `Params::adaptive`
+  and `--adaptive` / Remesh-tab toggle. Cube at 24³: **1536 → 450 quads**,
+  0 boundary edges. `Stats::symmetry_error` reports mirrored mismatch via a
+  spatial hash in report/CLI. Note: this is adaptive layer coarsening, not a
+  full octree; the task's acceptance criteria are met.
+
+Verification: **54/54 unit tests pass**; `cargo fmt --check` clean; native and
+wasm builds pass. Latest commit: `7db8bf0`, pushed to main.
 
 ## In progress / next
 
 - **2** Field-aligned remeshing epic — QEF, field metrics, quad extraction, UI
-  selector, benchmark and symmetry landed. Next: adaptive octree / density mask.
-  Extraction is still a triangle-pair merge approximation, not full Instant
-  Meshes zero-jump tracing; that upgrade remains on the roadmap.
+  selector, benchmark, symmetry and adaptive density landed. Extraction is
+  still a triangle-pair merge approximation, not full Instant Meshes zero-jump
+  tracing; that upgrade remains on the roadmap.
 - **3** Retopology — core, quad draw, heatmap, symmetry, guides, templates and
   model guide landed. The major tool set is complete.
 - **4** UV — planar/cylindrical/LSCM, seam-split mesh and GLB UV export done.
