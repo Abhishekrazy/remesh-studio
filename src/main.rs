@@ -23,6 +23,7 @@ mod mesh;
 mod remesh;
 mod style;
 mod usd;
+mod uv;
 mod zipread;
 
 use std::path::{Path, PathBuf};
@@ -117,10 +118,11 @@ struct Cli {
     ai_prompt: Option<String>,
     llm: Option<LlmConfig>,
     iterations: u32,
+    unwrap: Option<uv::Projection>,
 }
 
 const USAGE: &str = "usage:
-  remesh-studio --headless <in.obj> <out.obj> [--quads N] [--resolution N] [--smooth N] [--json]
+  remesh-studio --headless <in.obj> <out.obj> [--quads N] [--resolution N] [--smooth N] [--unwrap planar|cylindrical] [--json]
   remesh-studio --headless <in.obj> <out.obj> --ai \"prompt\" [--llm-base URL] [--llm-model M] [--llm-key K] [--iterations N] [--json]
   remesh-studio --headless --batch <dir> [--out <dir>] [--log <file>] [--ai \"prompt\"] [--llm-base URL] [--quads N]
   remesh-studio --mcp                          # MCP server over stdin/stdout
@@ -140,6 +142,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     let mut batch: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut log: Option<PathBuf> = None;
+    let mut unwrap: Option<uv::Projection> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -198,6 +201,15 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(iterations);
             }
+            "--unwrap" => {
+                unwrap = Some(match args.get(i + 1).map(String::as_str) {
+                    Some("cylindrical") => {
+                        i += 1;
+                        uv::Projection::Cylindrical
+                    }
+                    _ => uv::Projection::Planar,
+                });
+            }
             other => positional.push(PathBuf::from(other)),
         }
         i += 1;
@@ -224,6 +236,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         ai_prompt,
         llm,
         iterations,
+        unwrap,
     })
 }
 
@@ -349,6 +362,35 @@ fn run_headless(args: &[String]) {
     if let Err(err) = save_quad_mesh(&quad, &output) {
         eprintln!("{err}");
         std::process::exit(1);
+    }
+
+    if let Some(projection) = cli.unwrap {
+        let mut source = mesh::Mesh::default();
+        source.positions = quad.positions.clone();
+        source.tris.reserve(quad.quads.len() * 2);
+        for q in &quad.quads {
+            source.tris.push([q[0], q[1], q[2]]);
+            source.tris.push([q[0], q[2], q[3]]);
+        }
+        match uv::unwrap(&source, projection, 1024) {
+            Ok(unwrapped) => {
+                let uv_path = output.with_extension("uv.obj");
+                if let Err(err) = uv::save_obj_with_uv(&uv_path, &unwrapped) {
+                    eprintln!("unwrap save failed: {err}");
+                    std::process::exit(1);
+                }
+                println!(
+                    "unwrap:   {} charts, distortion {:.3}, wrote {}",
+                    unwrapped.chart_count,
+                    unwrapped.distortion,
+                    uv_path.display()
+                );
+            }
+            Err(err) => {
+                eprintln!("unwrap failed: {err}");
+                std::process::exit(1);
+            }
+        }
     }
 
     if cli.json && cli.ai_prompt.is_none() {

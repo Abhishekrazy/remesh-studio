@@ -1244,11 +1244,52 @@ impl RemeshApp {
             ui.add_space(8.0);
         }
 
-        ui.add_space(4.0);
+        style::section(ui, "UV unwrap");
+        if style::action_row(
+            ui,
+            "Unwrap UV atlas",
+            "Seam-split planar charts  ·  OBJ with vt",
+            has_mesh,
+        )
+        .clicked()
+        {
+            self.unwrap_and_save();
+        }
+        ui.add_space(6.0);
         style::hint(
             ui,
-            "STL writes triangles, GLB keeps normals and UVs, OBJ preserves quad faces.",
+            "MVP uses dominant-axis planar charts. LSCM charts and texture baking are on the roadmap.",
         );
+    }
+
+    fn unwrap_and_save(&mut self) {
+        use crate::uv::{self, Projection};
+        let Some(mesh) = self.result.as_ref().or(self.original.as_ref()) else {
+            self.status = "Nothing to unwrap yet.".into();
+            return;
+        };
+        let Some(target) = rfd::FileDialog::new()
+            .set_file_name("unwrapped.obj")
+            .add_filter("Wavefront OBJ", &["obj"])
+            .save_file()
+        else {
+            return;
+        };
+        match uv::unwrap(mesh, Projection::Planar, 1024) {
+            Ok(unwrapped) => match uv::save_obj_with_uv(&target, &unwrapped) {
+                Ok(()) => {
+                    self.status = format!(
+                        "Unwrapped {} charts into {}px  ·  distortion {:.2}",
+                        unwrapped.chart_count, unwrapped.atlas_size, unwrapped.distortion
+                    )
+                }
+                Err(err) => self.report = err,
+            },
+            Err(err) => {
+                self.status = "UV unwrap failed.".into();
+                self.report = err;
+            }
+        }
     }
 
     fn tool_metadata(&mut self) {
