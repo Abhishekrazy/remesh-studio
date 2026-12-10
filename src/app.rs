@@ -191,6 +191,11 @@ pub struct RemeshApp {
     retopo_pending: Vec<u32>,
     snap_offset: f32,
     retopo_heatmap: bool,
+    retopo_guides: Vec<Vec<crate::math::Vec3>>,
+    retopo_current_guide: Vec<crate::math::Vec3>,
+    guide_mode: bool,
+    symmetry: bool,
+    symmetry_axis: usize,
     #[cfg(target_arch = "wasm32")]
     web_load_rx: Option<Receiver<Result<(String, Vec<u8>), String>>>,
 }
@@ -270,6 +275,11 @@ impl RemeshApp {
             retopo_pending: Vec::new(),
             snap_offset: 0.001,
             retopo_heatmap: true,
+            retopo_guides: Vec::new(),
+            retopo_current_guide: Vec::new(),
+            guide_mode: false,
+            symmetry: false,
+            symmetry_axis: 0,
             #[cfg(target_arch = "wasm32")]
             web_load_rx: None,
         };
@@ -526,6 +536,8 @@ impl RemeshApp {
                     self.surface = Some(retopo::Surface::new(&mesh));
                     self.cage = retopo::Cage::new();
                     self.retopo_pending.clear();
+                    self.retopo_guides.clear();
+                    self.retopo_current_guide.clear();
                     self.original = Some(mesh);
                     self.original_gpu = Some(gpu);
                     self.result = None;
@@ -1481,6 +1493,44 @@ impl RemeshApp {
         }
         ui.add_space(6.0);
         style::toggle_row(ui, "Quality heatmap", &mut self.retopo_heatmap);
+        ui.add_space(6.0);
+        style::toggle_row(ui, "Draw guide curves", &mut self.guide_mode);
+        ui.add_space(4.0);
+        style::hint(
+            ui,
+            "Drag on the mesh in the viewport to lay a guide stroke.",
+        );
+
+        style::section(ui, "Symmetry");
+        style::toggle_row(ui, "Mirror guides", &mut self.symmetry);
+        if let Some(index) = style::segment(ui, &["X", "Y", "Z"], self.symmetry_axis, true) {
+            self.symmetry_axis = index;
+        }
+        ui.add_space(8.0);
+        if style::button_sized(
+            ui,
+            "Mirror cage",
+            style::Kind::Ghost,
+            self.cage.quad_count() > 0,
+            ui.available_width(),
+            34.0,
+        )
+        .clicked()
+        {
+            let mirrored = retopo::mirror_cage(&self.cage, self.symmetry_axis);
+            let offset = self.cage.positions.len() as u32;
+            for point in &mirrored.positions {
+                self.cage.add_vertex(*point);
+            }
+            for face in mirrored.faces {
+                let shifted: Vec<u32> = face.iter().map(|index| index + offset).collect();
+                self.cage.add_face(&shifted).ok();
+            }
+            self.status = format!(
+                "Mirrored cage across {} axis",
+                ["X", "Y", "Z"][self.symmetry_axis]
+            );
+        }
         ui.add_space(8.0);
         style::hint(
             ui,
@@ -1631,7 +1681,22 @@ impl RemeshApp {
     }
 
     fn draw_cage(&self, painter: &egui::Painter, rect: egui::Rect) {
-        let stroke = egui::Stroke::new(1.6, style::accent());
+        let guide_stroke = egui::Stroke::new(2.2, style::accent());
+        let mut guides: Vec<&Vec<crate::math::Vec3>> = self.retopo_guides.iter().collect();
+        if !self.retopo_current_guide.is_empty() {
+            guides.push(&self.retopo_current_guide);
+        }
+        for guide in guides {
+            for pair in guide.windows(2) {
+                if let (Some((a, _)), Some((b, _))) = (
+                    self.camera.project(pair[0], rect),
+                    self.camera.project(pair[1], rect),
+                ) {
+                    painter.line_segment([a, b], guide_stroke);
+                }
+            }
+        }
+        let stroke = egui::Stroke::new(1.6, style::ink());
         for face in &self.cage.faces {
             for k in 0..face.len() {
                 let a = self.cage.positions[face[k] as usize];
@@ -1904,7 +1969,32 @@ impl RemeshApp {
             self.camera.yaw -= delta.x * 0.008;
             self.camera.pitch = (self.camera.pitch + delta.y * 0.008).clamp(-1.45, 1.45);
         }
-        if self.tab == Tab::Retopo && response.clicked() {
+        if self.tab == Tab::Retopo && self.guide_mode && response.dragged() {
+            if let (Some(pointer), Some(surface)) =
+                (response.interact_pointer_pos(), self.surface.as_ref())
+            {
+                let (origin, direction) = self.camera.ray(pointer, rect);
+                if let Some(point) = surface.raycast(origin, direction) {
+                    self.retopo_current_guide.push(point);
+                }
+            }
+        }
+        if self.tab == Tab::Retopo && self.guide_mode && response.drag_stopped() {
+            if self.retopo_current_guide.len() >= 2 {
+                self.retopo_guides.push(self.retopo_current_guide.clone());
+                if self.symmetry {
+                    let mirrored: Vec<_> = self
+                        .retopo_current_guide
+                        .iter()
+                        .map(|p| retopo::mirror_point(*p, self.symmetry_axis))
+                        .collect();
+                    self.retopo_guides.push(mirrored);
+                }
+                self.status = format!("Guide {} stored", self.retopo_guides.len());
+            }
+            self.retopo_current_guide.clear();
+        }
+        if self.tab == Tab::Retopo && !self.guide_mode && response.clicked() {
             if let (Some(pointer), Some(surface)) =
                 (response.interact_pointer_pos(), self.surface.as_ref())
             {

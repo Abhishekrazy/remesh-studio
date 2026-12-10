@@ -187,6 +187,29 @@ impl Cage {
     }
 }
 
+/// Mirror a point across the plane through the origin on the given axis.
+pub fn mirror_point(p: Vec3, axis: usize) -> Vec3 {
+    match axis {
+        0 => v3(-p.x, p.y, p.z),
+        1 => v3(p.x, -p.y, p.z),
+        _ => v3(p.x, p.y, -p.z),
+    }
+}
+
+/// Mirror a cage, reversing face winding so normals stay outward.
+pub fn mirror_cage(cage: &Cage, axis: usize) -> Cage {
+    let mut out = Cage::new();
+    for p in &cage.positions {
+        out.add_vertex(mirror_point(*p, axis));
+    }
+    for face in &cage.faces {
+        let mut mirrored: Vec<u32> = face.iter().rev().map(|v| *v).collect();
+        out.add_face(&mirrored).ok();
+        mirrored.clear();
+    }
+    out
+}
+
 /// Nearest-surface query with a uniform spatial hash over triangles.
 pub struct Surface {
     positions: Vec<Vec3>,
@@ -416,6 +439,23 @@ mod tests {
             "new vertices must sit on the surface"
         );
         assert!(cage.is_manifold());
+    }
+
+    #[test]
+    fn mirrors_points_and_cages_across_axes() {
+        let p = v3(1.0, 2.0, 3.0);
+        assert_eq!(mirror_point(p, 0), v3(-1.0, 2.0, 3.0));
+        assert_eq!(mirror_point(p, 1), v3(1.0, -2.0, 3.0));
+        assert_eq!(mirror_point(p, 2), v3(1.0, 2.0, -3.0));
+
+        let mut cage = Cage::new();
+        let v: Vec<u32> = (0..4)
+            .map(|i| cage.add_vertex(v3(i as f32 * 0.1, 0.0, 0.2)))
+            .collect();
+        cage.add_face(&v).unwrap();
+        let mirrored = mirror_cage(&cage, 2);
+        assert_eq!(mirrored.quad_count(), 1);
+        assert!(mirrored.positions.iter().all(|p| p.z < 0.0));
     }
 
     #[test]
