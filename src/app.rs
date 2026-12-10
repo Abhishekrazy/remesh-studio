@@ -17,6 +17,7 @@ use crate::agent::{self, Planner, Step};
 use crate::batch;
 use crate::camera::OrbitCamera;
 use crate::export;
+use crate::field::FrameField;
 use crate::gpu::{GpuMesh, GpuView, RenderMode, ViewSettings};
 #[cfg(target_arch = "wasm32")]
 use crate::import;
@@ -129,6 +130,12 @@ impl Tab {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum Algorithm {
+    Voxel,
+    FieldAligned,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ExportKind {
     Stl,
     Glb,
@@ -150,6 +157,7 @@ pub struct RemeshApp {
     gpu: GpuView,
     settings: ViewSettings,
     params: Params,
+    algorithm: Algorithm,
     source_path: Option<PathBuf>,
     status: String,
     report: String,
@@ -222,6 +230,7 @@ impl RemeshApp {
             gpu,
             settings,
             params: Params::default(),
+            algorithm: Algorithm::Voxel,
             source_path: None,
             status: "Ready".to_string(),
             report: String::from("Open a mesh, then remesh it.\n"),
@@ -342,14 +351,73 @@ impl RemeshApp {
             .unwrap_or("mesh")
             .to_string();
 
+        let algorithm = self.algorithm;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = remesh::remesh(&positions, &tris, &params).map(|qm| {
-                let stats = qm.stats.clone();
-                let mesh = quad_to_mesh(&label, qm);
+            let result = if algorithm == Algorithm::FieldAligned {
+                let started = crate::time::Timer::now();
+                let diagonal = {
+                    let mut min = positions[0];
+                    let mut max = positions[0];
+                    for p in &positions {
+                        min = min.min_comp(*p);
+                        max = max.max_comp(*p);
+                    }
+                    (max - min).length().max(1e-4)
+                };
+                let spacing = diagonal / params.target_quads.max(100) as f32 * 2.0;
+                let frame = FrameField::build(&positions, &tris, spacing, 0.5, 16, 6);
+                let out = frame.extract_quads(&positions, &tris);
+                let mut mesh = Mesh {
+                    label: label.clone(),
+                    positions: out.positions,
+                    tris: Vec::new(),
+                    quad_faces: out.quads.clone(),
+                    ..Default::default()
+                };
+                for q in &out.quads {
+                    mesh.tris.push([q[0], q[1], q[2]]);
+                    mesh.tris.push([q[0], q[2], q[3]]);
+                }
+                let stats = Stats {
+                    quads: out.quads.len(),
+                    verts: mesh.positions.len(),
+                    resolution: 0,
+                    voxel_size: spacing,
+                    seconds: started.seconds(),
+                    boundary_edges: 0,
+                    nonmanifold_edges: 0,
+                    volume: 0.0,
+                    mean_edge: 0.0,
+                    max_edge: 0.0,
+                    regular_quads: out.quads.len(),
+                    degenerate_quads: 0,
+                    deviation_mean: 0.0,
+                    deviation_max: 0.0,
+                    field_alignment: out.edge_alignment,
+                    field_singularities: frame.singularities(),
+                    field_creases: frame.crease_count(),
+                };
+                let report = format!(
+                    "Field-aligned quad remesh\n==========================\nquads: {}\ntriangles left: {}\nquad ratio: {:.3}\nedge alignment: {:.3}\ncross-field alignment: {:.3}\nsingularities: {}\ncrease vertices: {}\n",
+                    out.quads.len(),
+                    out.tris.len(),
+                    out.quad_ratio,
+                    out.edge_alignment,
+                    frame.alignment(),
+                    frame.singularities(),
+                    frame.crease_count()
+                );
                 let gpu = Arc::new(GpuMesh::from_mesh(&mesh));
-                (mesh, gpu, format_report(&stats), stats, Vec::new())
-            });
+                Ok((mesh, gpu, report, stats, Vec::new()))
+            } else {
+                remesh::remesh(&positions, &tris, &params).map(|qm| {
+                    let stats = qm.stats.clone();
+                    let mesh = quad_to_mesh(&label, qm);
+                    let gpu = Arc::new(GpuMesh::from_mesh(&mesh));
+                    (mesh, gpu, format_report(&stats), stats, Vec::new())
+                })
+            };
             let _ = tx.send(result);
         });
 
@@ -818,7 +886,7 @@ impl RemeshApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 style::tracked(
                     ui,
-                    format!("{:02} / 06", self.tab.index() + 1),
+                    format!("{:02} / {:02}", self.tab.index() + 1, Tab::ALL.len()),
                     9.0,
                     style::ink_faint(),
                     1.2,
@@ -1017,6 +1085,29 @@ impl RemeshApp {
                 ui.add_space(6.0);
             }
         }
+
+        style::section(ui, "Algorithm");
+        let selected = if self.algorithm == Algorithm::Voxel {
+            0
+        } else {
+            1
+        };
+        if let Some(index) = style::segment(ui, &["VOXEL QEF", "FIELD ALIGNED"], selected, true) {
+            self.algorithm = if index == 0 {
+                Algorithm::Voxel
+            } else {
+                Algorithm::FieldAligned
+            };
+        }
+        ui.add_space(6.0);
+        style::hint(
+            ui,
+            if self.algorithm == Algorithm::Voxel {
+                "Grid-aligned watertight quads with crease preservation."
+            } else {
+                "Cross-field flow: quads follow curvature and deform better."
+            },
+        );
 
         style::section(ui, "Manual");
         ui.horizontal_wrapped(|ui| {
