@@ -23,6 +23,7 @@ mod math;
 mod mcp;
 mod mesh;
 mod remesh;
+mod retopo;
 mod style;
 mod usd;
 mod uv;
