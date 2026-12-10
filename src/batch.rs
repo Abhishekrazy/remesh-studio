@@ -52,7 +52,7 @@ pub fn run(
     log_path: &Path,
     verbose: bool,
 ) -> Result<Summary, String> {
-    let started = std::time::Instant::now();
+    let started = crate::time::Timer::now();
     let files = collect_mesh_files(input_dir)?;
     fs::create_dir_all(output_dir)
         .map_err(|e| format!("Cannot create {}: {e}", output_dir.display()))?;
@@ -170,7 +170,7 @@ pub fn run(
         }
     }
 
-    summary.seconds = started.elapsed().as_secs_f32();
+    summary.seconds = started.seconds();
     Ok(summary)
 }
 

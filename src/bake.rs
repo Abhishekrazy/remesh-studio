@@ -228,7 +228,7 @@ fn ray_triangle(
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Hit {
+pub struct Hit {
     distance: f32,
     point: Vec3,
     triangle: usize,

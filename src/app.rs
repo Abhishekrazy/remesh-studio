@@ -18,6 +18,7 @@ use crate::batch;
 use crate::camera::OrbitCamera;
 use crate::export;
 use crate::gpu::{GpuMesh, GpuView, RenderMode, ViewSettings};
+use crate::import;
 use crate::llm::LlmConfig;
 use crate::mesh::{self, Mesh};
 use crate::remesh::{self, Params, Stats};
@@ -172,12 +173,14 @@ pub struct RemeshApp {
     autorun_done: bool,
     frames: u32,
     screenshot_requested: bool,
-    started: std::time::Instant,
+    started: crate::time::Timer,
     fps: f32,
     cage: retopo::Cage,
     surface: Option<retopo::Surface>,
     retopo_pending: Vec<u32>,
     snap_offset: f32,
+    #[cfg(target_arch = "wasm32")]
+    web_load_rx: Option<Receiver<Result<(String, Vec<u8>), String>>>,
 }
 
 impl RemeshApp {
@@ -247,12 +250,14 @@ impl RemeshApp {
             autorun_done: false,
             frames: 0,
             screenshot_requested: false,
-            started: std::time::Instant::now(),
+            started: crate::time::Timer::now(),
             fps: 0.0,
             cage: retopo::Cage::new(),
             surface: None,
             retopo_pending: Vec::new(),
             snap_offset: 0.001,
+            #[cfg(target_arch = "wasm32")]
+            web_load_rx: None,
         };
 
         if let Ok(path) = std::env::var("REMESH_OPEN") {
@@ -290,7 +295,7 @@ impl RemeshApp {
         let (tx, rx) = mpsc::channel();
         let source = path.clone();
         std::thread::spawn(move || {
-            let started = std::time::Instant::now();
+            let started = crate::time::Timer::now();
             let result = crate::import::load(&source).map(|mut mesh| {
                 let gpu = Arc::new(GpuMesh::from_mesh(&mesh));
                 // The GPU owns the texture now; drop the CPU copy.
@@ -300,7 +305,7 @@ impl RemeshApp {
                     eprintln!(
                         "loaded {} tris in {:.2}s (textured: {})",
                         mesh.tri_count(),
-                        started.elapsed().as_secs_f32(),
+                        started.seconds(),
                         gpu.textured
                     );
                 }
@@ -418,6 +423,23 @@ impl RemeshApp {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(rx) = self.web_load_rx.take() {
+            match rx.try_recv() {
+                Ok(Ok((name, bytes))) => self.load_web_bytes(name, bytes),
+                Ok(Err(err)) => {
+                    self.status = "Dropped file could not be read".into();
+                    self.report = err;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.web_load_rx = Some(rx);
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.status = "Web file reader ended unexpectedly.".into();
+                }
+            }
+        }
         if let Some(rx) = self.load_rx.take() {
             match rx.try_recv() {
                 Ok(Ok((mesh, gpu, path))) => {
@@ -634,15 +656,71 @@ impl RemeshApp {
     }
 
     fn handle_dropped(&mut self, ctx: &egui::Context) {
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|file| file.path().to_path_buf())
-                .collect()
-        });
-        if let Some(path) = dropped.into_iter().next() {
-            self.load_path(path);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dropped: Vec<PathBuf> = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|file| file.path().to_path_buf())
+                    .collect()
+            });
+            if let Some(path) = dropped.into_iter().next() {
+                self.load_path(path);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self.web_load_rx.is_some() {
+                return;
+            }
+            let dropped = ctx.input(|i| i.raw.dropped_files.first().cloned());
+            if let Some(file) = dropped {
+                let name = file
+                    .path()
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "dropped mesh".into());
+                let (tx, rx) = mpsc::channel();
+                self.web_load_rx = Some(rx);
+                wasm_bindgen_futures::spawn_local(async move {
+                    let result = file.bytes_async().await.map(|bytes| (name, bytes));
+                    let _ = tx.send(result);
+                });
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn load_web_bytes(&mut self, name: String, bytes: Vec<u8>) {
+        match import::load_bytes(&name, &bytes, None) {
+            Ok(mut mesh) => {
+                let gpu = Arc::new(GpuMesh::from_mesh(&mesh));
+                mesh.texture = None;
+                mesh.uv.clear();
+                self.camera.fit(mesh.bounds().0, mesh.bounds().1);
+                self.surface = Some(retopo::Surface::new(&mesh));
+                self.cage = retopo::Cage::new();
+                self.retopo_pending.clear();
+                self.status = format!(
+                    "{}  -  {} tris  -  {} verts",
+                    name,
+                    fmt_int(mesh.tri_count()),
+                    fmt_int(mesh.vert_count())
+                );
+                self.original = Some(mesh);
+                self.original_gpu = Some(gpu);
+                self.result = None;
+                self.result_gpu = None;
+                self.stats = None;
+                self.source_path = None;
+                self.view = ViewMode::Original;
+            }
+            Err(err) => {
+                self.status = "Load failed".into();
+                self.report = err;
+            }
         }
     }
 
@@ -1772,7 +1850,12 @@ impl RemeshApp {
             style::ink(),
         );
         let subtitle = painter.layout_no_wrap(
-            "Drop an OBJ, GLB, GLTF, USDZ or STL file here".to_owned(),
+            if cfg!(target_arch = "wasm32") {
+                "Drop an OBJ, GLB, GLTF, USDA or USDZ file here"
+            } else {
+                "Drop an OBJ, GLB, GLTF, USDZ or STL file here"
+            }
+            .to_owned(),
             style::font(11.5),
             style::ink_soft(),
         );
@@ -1959,10 +2042,7 @@ impl eframe::App for RemeshApp {
                 let started = self.started;
                 ctx.request_screenshot(move |image| {
                     save_png(&path, &image);
-                    eprintln!(
-                        "screenshot written after {:.2}s",
-                        started.elapsed().as_secs_f32()
-                    );
+                    eprintln!("screenshot written after {:.2}s", started.seconds());
                     std::process::exit(0);
                 });
             }

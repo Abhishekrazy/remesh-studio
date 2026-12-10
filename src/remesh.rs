@@ -16,11 +16,11 @@
 //! preservation and flow alignment come later.
 
 use std::collections::HashMap;
-use std::time::Instant;
 
 use serde::Serialize;
 
 use crate::math::{v3, Vec3};
+use crate::time::Timer;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
@@ -91,7 +91,7 @@ pub fn remesh(positions: &[Vec3], tris: &[[u32; 3]], params: &Params) -> Result<
     if positions.is_empty() || tris.is_empty() {
         return Err("Input mesh has no triangles.".into());
     }
-    let started = Instant::now();
+    let started = Timer::now();
 
     let (min, max) = bounds(positions);
     let extent = max - min;
@@ -149,7 +149,7 @@ pub fn remesh(positions: &[Vec3], tris: &[[u32; 3]], params: &Params) -> Result<
         verts: vertices.len(),
         resolution: n,
         voxel_size: voxel,
-        seconds: started.elapsed().as_secs_f32(),
+        seconds: started.seconds(),
         boundary_edges: topo.boundary,
         nonmanifold_edges: topo.nonmanifold,
         volume: topo.volume,

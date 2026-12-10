@@ -148,18 +148,29 @@ sign pattern on a grid face. It is reported in every run (`non-manifold edges`)
 and the AI planner retries on it; the fix is a manifold dual-extraction pass
 on the roadmap.
 
-## Web build (in progress)
+## Web build
 
-The engine is being made platform-agnostic so the app can run in a browser:
+The app runs in a browser through a wasm-bindgen/eframe shell
+([`src/web.rs`](src/web.rs), [`index.html`](index.html)):
 
-- `import::load_bytes(name, bytes, external)` and `gltf::load_bytes` parse OBJ,
-  GLB, GLTF, USDA and USDZ without touching the filesystem.
-- `rfd` file dialogs, `ureq` model calls, the Blender bridge and the MCP server
-  are behind the `native` feature (on by default).
-- Native CLI/tests: `cargo test`. Web core check:
-  `cargo check --no-default-features --target wasm32-unknown-unknown`.
-- CI runs both. The wasm-bindgen/eframe web shell and hosted demo are still
-  TODO; the GPL Corresponding Source link must be visible on the demo page.
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --release --no-default-features --target wasm32-unknown-unknown
+wasm-bindgen --target web --out-dir dist/pkg \
+  target/wasm32-unknown-unknown/release/remesh_studio.wasm
+cp index.html dist/
+python -m http.server -d dist 8080      # open http://localhost:8080
+```
+
+`trunk serve`/`trunk build` also work with [`Trunk.toml`](Trunk.toml) once
+trunk is installed. Native-only code (`rfd` dialogs, `ureq` model calls, Blender
+bridge, MCP server, `std::time::Instant`) is behind the `native` feature or
+guarded by target; `time::Timer` uses `js_sys::Date` on wasm. Drag-and-drop
+loads files through `import::load_bytes` with no filesystem access.
+
+The served page shows a visible **Source · GPL-3.0** link for GPLv3 §6(d).
+Native CLI/tests: `cargo test`. Web check:
+`cargo check --no-default-features --target wasm32-unknown-unknown` (CI runs both).
 
 ## Formats
 

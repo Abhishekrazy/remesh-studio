@@ -7,29 +7,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
-mod agent;
-mod app;
-mod bake;
-mod batch;
-mod blender;
-mod camera;
-mod export;
-mod field;
-mod gltf;
-mod gpu;
-mod import;
-mod llm;
-mod math;
-mod mcp;
-mod mesh;
-mod remesh;
-mod retopo;
-mod style;
-mod usd;
-mod uv;
-mod zipread;
-
 use std::path::{Path, PathBuf};
+
+#[cfg(not(target_arch = "wasm32"))]
+use remesh_studio::app;
+#[cfg(not(target_arch = "wasm32"))]
+use remesh_studio::mcp;
+use remesh_studio::{agent, bake, batch, export, field, import, llm, mesh, remesh, uv};
 
 #[cfg(not(target_arch = "wasm32"))]
 use eframe::egui;

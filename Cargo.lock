@@ -1943,11 +1943,15 @@ dependencies = [
  "eframe",
  "flate2",
  "getrandom 0.2.17",
+ "js-sys",
  "png",
  "rfd",
  "serde",
  "serde_json",
  "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
