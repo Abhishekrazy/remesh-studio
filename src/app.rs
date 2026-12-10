@@ -19,7 +19,7 @@ use crate::camera::OrbitCamera;
 use crate::export;
 use crate::gpu::{GpuMesh, GpuView, RenderMode, ViewSettings};
 use crate::llm::LlmConfig;
-use crate::mesh::Mesh;
+use crate::mesh::{self, Mesh};
 use crate::remesh::{self, Params, Stats};
 use crate::style;
 
@@ -1188,6 +1188,24 @@ impl RemeshApp {
             self.tool_print_check();
         }
 
+        style::section(ui, "Field-aligned");
+        let has_source = self.original.is_some();
+        if style::action_row(
+            ui,
+            "Field-aligned quads",
+            "Cross-field flow  ·  write quad-dominant OBJ",
+            has_source,
+        )
+        .clicked()
+        {
+            self.field_remesh_and_save();
+        }
+        ui.add_space(6.0);
+        style::hint(
+            ui,
+            "Merges triangle pairs along the 4-RoSy field into quads.",
+        );
+
         style::section(ui, "For AI");
         if style::action_row(
             ui,
@@ -1204,6 +1222,45 @@ impl RemeshApp {
             ui,
             "Agents also get the MCP tools: remesh_inspect, remesh_run and remesh_batch.",
         );
+    }
+
+    fn field_remesh_and_save(&mut self) {
+        use crate::field::FrameField;
+        let Some(mesh) = self.original.as_ref() else {
+            self.status = "Open a mesh first.".into();
+            return;
+        };
+        let Some(target) = dialogs::save_file("field_remesh.obj", &["obj"]) else {
+            return;
+        };
+        let (min, max) = mesh.bounds();
+        let spacing = (max - min).length().max(1e-4) / 40.0;
+        let frame = FrameField::build(&mesh.positions, &mesh.tris, spacing, 0.5, 16, 6);
+        let out = frame.extract_quads(&mesh.positions, &mesh.tris);
+        match mesh::save_quad_obj(&out.positions, &out.quads, &target) {
+            Ok(()) => {
+                self.status = format!(
+                    "Field remesh  ·  {} quads, ratio {:.2}, flow {:.2}",
+                    out.quads.len(),
+                    out.quad_ratio,
+                    out.edge_alignment
+                );
+                self.report = format!(
+                    "Field-aligned quad extraction\n=============================\nquads: {}\ntriangles left: {}\nquad ratio: {:.3}\nedge alignment: {:.3}\ncross-field alignment: {:.3}\nsingularities: {}\ncrease vertices: {}\n",
+                    out.quads.len(),
+                    out.tris.len(),
+                    out.quad_ratio,
+                    out.edge_alignment,
+                    frame.alignment(),
+                    frame.singularities(),
+                    frame.crease_count()
+                );
+            }
+            Err(err) => {
+                self.status = "Field remesh failed.".into();
+                self.report = err;
+            }
+        }
     }
 
     fn export_tab(&mut self, ui: &mut egui::Ui) {

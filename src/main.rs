@@ -67,6 +67,11 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    if let Some(pos) = args.iter().position(|arg| arg == "--field-remesh") {
+        run_field_remesh(&args[pos + 1..]);
+        return Ok(());
+    }
+
     if let Some(pos) = args.iter().position(|arg| arg == "--inspect") {
         match args.get(pos + 1) {
             Some(path) => run_inspect(path),
@@ -138,6 +143,7 @@ const USAGE: &str = "usage:
   remesh-studio --headless --batch <dir> [--out <dir>] [--log <file>] [--ai \"prompt\"] [--llm-base URL] [--quads N]
   remesh-studio --mcp                          # MCP server over stdin/stdout
   remesh-studio --serve [127.0.0.1:8766]       # MCP server over HTTP JSON-RPC
+  remesh-studio --field-remesh <in> <out.obj>  # field-aligned quad-dominant mesh
   remesh-studio --inspect <mesh.obj>           # measure a mesh, no changes
   remesh-studio --list <directory>             # list .obj files";
 
@@ -550,6 +556,47 @@ fn run_batch(cli: &Cli, dir: &Path) {
             std::process::exit(1);
         }
     }
+}
+
+fn run_field_remesh(args: &[String]) {
+    let positional: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    let (Some(input), Some(output)) = (positional.first(), positional.get(1)) else {
+        eprintln!("usage: remesh-studio --field-remesh <in> <out.obj>");
+        std::process::exit(2);
+    };
+    let mesh = match import::load(std::path::Path::new(input)) {
+        Ok(mesh) => mesh,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    };
+    if mesh.tris.is_empty() {
+        eprintln!("Input mesh has no triangles.");
+        std::process::exit(1);
+    }
+    let (min, max) = mesh.bounds();
+    let diagonal = (max - min).length().max(1e-4);
+    let spacing = diagonal / 40.0;
+    let frame = field::FrameField::build(&mesh.positions, &mesh.tris, spacing, 0.5, 16, 6);
+    let out = frame.extract_quads(&mesh.positions, &mesh.tris);
+    if let Err(err) = mesh::save_quad_obj(&out.positions, &out.quads, std::path::Path::new(output))
+    {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+    println!("input:      {}", input);
+    println!("output:     {}", output);
+    println!("quads:      {}", out.quads.len());
+    println!("triangles:  {} (not mergeable)", out.tris.len());
+    println!("quad ratio: {:.3}", out.quad_ratio);
+    println!("flow:       edge alignment {:.3}", out.edge_alignment);
+    println!(
+        "field:      alignment {:.3}, {} singularities, {} crease verts",
+        frame.alignment(),
+        frame.singularities(),
+        frame.crease_count()
+    );
 }
 
 fn run_inspect(path: &str) {

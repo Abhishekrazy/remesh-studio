@@ -72,6 +72,7 @@ impl Mesh {
     }
 
     /// Web-friendly OBJ parsing from bytes + a logical filename.
+    #[allow(dead_code)] // Web entry point (the wasm shell is still pending).
     pub fn from_obj_bytes(bytes: &[u8], name: &str) -> Result<Mesh, String> {
         let text = std::str::from_utf8(bytes).map_err(|e| format!("OBJ is not UTF-8: {e}"))?;
         Mesh::parse_obj(text, name)

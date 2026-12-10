@@ -150,6 +150,7 @@ pub fn load(path: &Path) -> Result<Mesh, String> {
 
 /// Web-friendly entry point: parse a .glb/.gltf from bytes with no filesystem.
 /// `external` supplies the contents of a single external .bin buffer if needed.
+#[allow(dead_code)] // Web entry point (the wasm shell is still pending).
 pub fn load_bytes(bytes: &[u8], external: Option<&[u8]>) -> Result<Mesh, String> {
     load_impl(bytes, None, external)
 }

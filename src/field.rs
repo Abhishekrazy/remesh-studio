@@ -286,6 +286,191 @@ fn project(v: Vec3, normal: Vec3) -> Vec3 {
     v - normal * v.dot(normal)
 }
 
+/// Quad-dominant mesh extracted by merging field-aligned triangle pairs.
+#[derive(Clone, Debug)]
+pub struct QuadDominant {
+    /// Same positions as the input (no new vertices are introduced here).
+    pub positions: Vec<Vec3>,
+    pub quads: Vec<[u32; 4]>,
+    /// Triangles that could not be merged into a good quad.
+    pub tris: Vec<[u32; 3]>,
+    pub quad_ratio: f32,
+    /// How well the quad edges follow the cross field (1.0 = perfect).
+    pub edge_alignment: f32,
+}
+
+impl FrameField {
+    /// Greedily merge adjacent triangle pairs into quads whose shared diagonal
+    /// cuts across the cross field. The resulting quad edges therefore follow
+    /// the field lines, which is the visible quality jump over voxel quads.
+    pub fn extract_quads(&self, positions: &[Vec3], tris: &[[u32; 3]]) -> QuadDominant {
+        let mut edge_faces: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+        for (face, t) in tris.iter().enumerate() {
+            for k in 0..3 {
+                let i = t[k];
+                let j = t[(k + 1) % 3];
+                let key = if i < j { (i, j) } else { (j, i) };
+                edge_faces.entry(key).or_default().push(face);
+            }
+        }
+
+        let mut candidates: Vec<(f32, (u32, u32), usize, usize)> = Vec::new();
+        for ((i, j), faces) in &edge_faces {
+            if faces.len() != 2 {
+                continue;
+            }
+            let (fa, fb) = (faces[0], faces[1]);
+            let Some((quad, quality)) = make_quad(positions, tris[fa], tris[fb], *i, *j) else {
+                continue;
+            };
+            // A good quad diagonal runs across the field, not along it.
+            let alignment = self.edge_field_alignment(positions, *i, *j);
+            let score = 0.55 * (1.0 - alignment) + 0.45 * quality;
+            candidates.push((score, (*i, *j), fa, fb));
+            let _ = quad;
+        }
+        candidates.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut used = vec![false; tris.len()];
+        let mut quads = Vec::new();
+        for (_score, (i, j), fa, fb) in candidates {
+            if used[fa] || used[fb] {
+                continue;
+            }
+            let Some((quad, quality)) = make_quad(positions, tris[fa], tris[fb], i, j) else {
+                continue;
+            };
+            if quality < 0.25 {
+                continue;
+            }
+            used[fa] = true;
+            used[fb] = true;
+            quads.push(quad);
+        }
+        let mut remaining = Vec::new();
+        for (index, t) in tris.iter().enumerate() {
+            if !used[index] {
+                remaining.push(*t);
+            }
+        }
+
+        let total = quads.len() + remaining.len();
+        let quad_ratio = if total == 0 {
+            0.0
+        } else {
+            quads.len() as f32 / total as f32
+        };
+        let edge_alignment = self.mesh_edge_alignment(positions, &quads, &remaining);
+
+        QuadDominant {
+            positions: positions.to_vec(),
+            quads,
+            tris: remaining,
+            quad_ratio,
+            edge_alignment,
+        }
+    }
+
+    /// Best cross-field match for an input edge direction in the tangent plane.
+    fn edge_field_alignment(&self, positions: &[Vec3], i: u32, j: u32) -> f32 {
+        let direction = positions[j as usize] - positions[i as usize];
+        if direction.length() < 1e-8 {
+            return 1.0;
+        }
+        let direction = direction.normalize();
+        let mut best = 0.0f32;
+        for index in [i as usize, j as usize] {
+            let tangent = project(direction, self.normals[index]);
+            if tangent.length() < 1e-8 {
+                continue;
+            }
+            let tangent = tangent.normalize();
+            for k in 0..4 {
+                best = best.max(tangent.dot(self.rotate(index, k)).abs());
+            }
+        }
+        best.clamp(0.0, 1.0)
+    }
+
+    fn mesh_edge_alignment(
+        &self,
+        positions: &[Vec3],
+        quads: &[[u32; 4]],
+        tris: &[[u32; 3]],
+    ) -> f32 {
+        let mut sum = 0.0f32;
+        let mut count = 0usize;
+        let visit = |i: u32, j: u32, sum: &mut f32, count: &mut usize| {
+            *sum += self.edge_field_alignment(positions, i, j);
+            *count += 1;
+        };
+        for q in quads {
+            for k in 0..4 {
+                visit(q[k], q[(k + 1) % 4], &mut sum, &mut count);
+            }
+        }
+        for t in tris {
+            for k in 0..3 {
+                visit(t[k], t[(k + 1) % 3], &mut sum, &mut count);
+            }
+        }
+        if count == 0 {
+            1.0
+        } else {
+            sum / count as f32
+        }
+    }
+}
+
+/// Build the quad around a shared triangle edge and rate its regularity.
+/// Returns the four corners in cyclic order plus a quality in [0, 1].
+fn make_quad(
+    positions: &[Vec3],
+    a: [u32; 3],
+    b: [u32; 3],
+    i: u32,
+    j: u32,
+) -> Option<([u32; 4], f32)> {
+    let other = |t: [u32; 3]| -> Option<u32> { t.iter().copied().find(|v| *v != i && *v != j) };
+    let (x, y) = (other(a)?, other(b)?);
+    let quad = [i, y, j, x];
+
+    let p: Vec<Vec3> = quad.iter().map(|v| positions[*v as usize]).collect();
+    let normal = (p[1] - p[0]).cross(p[2] - p[0]);
+    if normal.length() < 1e-10 {
+        return None;
+    }
+    let normal = normal.normalize();
+    // Convexity: every turn must go the same way around the average normal.
+    let mut turns = Vec::with_capacity(4);
+    for k in 0..4 {
+        let e1 = p[(k + 1) % 4] - p[k];
+        let e2 = p[(k + 2) % 4] - p[(k + 1) % 4];
+        turns.push(e1.cross(e2).dot(normal));
+    }
+    if turns.iter().any(|t| *t <= 1e-10) {
+        return None;
+    }
+
+    let mut angles = Vec::with_capacity(4);
+    for k in 0..4 {
+        let prev = p[(k + 3) % 4] - p[k];
+        let next = p[(k + 1) % 4] - p[k];
+        let cosine = prev.dot(next) / (prev.length() * next.length()).max(1e-10);
+        angles.push(cosine.clamp(-1.0, 1.0).acos());
+    }
+    let deviation = angles
+        .iter()
+        .map(|a| ((*a - std::f32::consts::FRAC_PI_2).abs() / std::f32::consts::FRAC_PI_2).min(1.0))
+        .sum::<f32>()
+        / 4.0;
+    let quality = 1.0 - deviation;
+    if quality < 0.1 {
+        return None;
+    }
+    Some((quad, quality))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,6 +563,61 @@ mod tests {
             "smooth surface should give a smooth field: {}",
             field.alignment()
         );
+    }
+
+    #[test]
+    fn extracts_quads_from_a_cube() {
+        let (positions, tris) = cube();
+        let field = FrameField::build(&positions, &tris, 0.2, 0.5, 12, 4);
+        let out = field.extract_quads(&positions, &tris);
+        assert!(
+            out.quad_ratio > 0.7,
+            "cube should become quad-dominant: {:.2}",
+            out.quad_ratio
+        );
+        assert!(
+            out.edge_alignment > 0.6,
+            "cube edges should follow the field"
+        );
+        assert_eq!(out.positions.len(), positions.len());
+    }
+
+    #[test]
+    fn extracts_quads_from_a_smooth_sphere() {
+        let radius = 0.5;
+        let segments = 16u32;
+        let rings = 8u32;
+        let mut positions = Vec::new();
+        for r in 0..=rings {
+            let phi = r as f32 / rings as f32 * std::f32::consts::PI;
+            for s in 0..segments {
+                let theta = s as f32 / segments as f32 * std::f32::consts::TAU;
+                positions.push(v3(
+                    phi.sin() * theta.cos() * radius,
+                    phi.cos() * radius,
+                    phi.sin() * theta.sin() * radius,
+                ));
+            }
+        }
+        let mut tris = Vec::new();
+        for r in 0..rings {
+            for s in 0..segments {
+                let a = r * segments + s;
+                let b = r * segments + (s + 1) % segments;
+                let c = (r + 1) * segments + (s + 1) % segments;
+                let d = (r + 1) * segments + s;
+                tris.push([a, b, c]);
+                tris.push([a, c, d]);
+            }
+        }
+        let field = FrameField::build(&positions, &tris, 0.1, 0.5, 12, 4);
+        let out = field.extract_quads(&positions, &tris);
+        assert!(
+            out.quad_ratio > 0.55,
+            "sphere should become quad-dominant: {:.2}",
+            out.quad_ratio
+        );
+        assert!(out.edge_alignment > 0.8);
     }
 
     #[test]

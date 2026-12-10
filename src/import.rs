@@ -55,6 +55,7 @@ pub fn load(path: &Path) -> Result<Mesh, String> {
 
 /// Web-friendly loader: no filesystem, no Blender bridge, no threads.
 /// `external` can hold a single external .bin buffer for a .gltf.
+#[allow(dead_code)] // Web entry point (the wasm shell is still pending).
 pub fn load_bytes(name: &str, bytes: &[u8], external: Option<&[u8]>) -> Result<Mesh, String> {
     let extension = name
         .rsplit('.')
