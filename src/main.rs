@@ -8,6 +8,7 @@
 
 mod agent;
 mod app;
+mod bake;
 mod batch;
 mod blender;
 mod camera;
@@ -119,6 +120,7 @@ struct Cli {
     llm: Option<LlmConfig>,
     iterations: u32,
     unwrap: Option<uv::Projection>,
+    bake_from: Option<PathBuf>,
 }
 
 const USAGE: &str = "usage:
@@ -143,6 +145,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     let mut out_dir: Option<PathBuf> = None;
     let mut log: Option<PathBuf> = None;
     let mut unwrap: Option<uv::Projection> = None;
+    let mut bake_from: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -210,6 +213,10 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                     _ => uv::Projection::Planar,
                 });
             }
+            "--bake" => {
+                i += 1;
+                bake_from = args.get(i).map(PathBuf::from);
+            }
             other => positional.push(PathBuf::from(other)),
         }
         i += 1;
@@ -237,6 +244,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         llm,
         iterations,
         unwrap,
+        bake_from,
     })
 }
 
@@ -385,6 +393,34 @@ fn run_headless(args: &[String]) {
                     unwrapped.distortion,
                     uv_path.display()
                 );
+                if let Some(high_path) = cli.bake_from.as_ref() {
+                    match import::load(high_path) {
+                        Ok(high) => {
+                            let maps = bake::bake(&unwrapped, &high, 1024, stats.mean_edge * 4.0);
+                            let stem = output
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("remeshed");
+                            let dir = output.parent().unwrap_or(std::path::Path::new("."));
+                            for (name, texture) in [
+                                ("albedo", &maps.albedo),
+                                ("normal", &maps.normal),
+                                ("ao", &maps.ao),
+                            ] {
+                                let path = dir.join(format!("{stem}_{name}.png"));
+                                if let Err(err) = bake::save_png(texture, &path) {
+                                    eprintln!("bake PNG failed: {err}");
+                                    std::process::exit(1);
+                                }
+                                println!("bake:     wrote {}", path.display());
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("bake source failed: {err}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
             }
             Err(err) => {
                 eprintln!("unwrap failed: {err}");
