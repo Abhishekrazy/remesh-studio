@@ -65,6 +65,12 @@ struct ChatMessageOut {
     content: String,
 }
 
+#[cfg(not(feature = "native"))]
+pub fn chat(_cfg: &LlmConfig, _system: &str, _user: &str) -> Result<String, String> {
+    Err("Model calls need the native build; the web build uses the heuristic planner.".into())
+}
+
+#[cfg(feature = "native")]
 pub fn chat(cfg: &LlmConfig, system: &str, user: &str) -> Result<String, String> {
     let body = ChatRequest {
         model: &cfg.model,

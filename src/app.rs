@@ -298,17 +298,7 @@ impl RemeshApp {
     }
 
     fn pick_input(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter(
-                "3D meshes",
-                &[
-                    "obj", "glb", "gltf", "usd", "usda", "usdc", "usdz", "fbx", "stl", "ply",
-                    "dae", "abc",
-                ],
-            )
-            .add_filter("Wavefront OBJ", &["obj"])
-            .pick_file()
-        {
+        if let Some(path) = dialogs::pick_mesh() {
             self.load_path(path);
         }
     }
@@ -390,7 +380,7 @@ impl RemeshApp {
     }
 
     fn start_batch(&mut self) {
-        let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+        let Some(dir) = dialogs::pick_folder() else {
             return;
         };
         let out_dir = dir.join("remesh_out");
@@ -603,11 +593,7 @@ impl RemeshApp {
             ExportKind::Glb => ("remeshed.glb", "glb"),
             ExportKind::Obj => ("remeshed.obj", "obj"),
         };
-        let Some(target) = rfd::FileDialog::new()
-            .set_file_name(name)
-            .add_filter(extension.to_uppercase(), &[extension])
-            .save_file()
-        else {
+        let Some(target) = dialogs::save_file(name, &[extension]) else {
             return;
         };
 
@@ -1268,11 +1254,7 @@ impl RemeshApp {
             self.status = "Nothing to unwrap yet.".into();
             return;
         };
-        let Some(target) = rfd::FileDialog::new()
-            .set_file_name("unwrapped.obj")
-            .add_filter("Wavefront OBJ", &["obj"])
-            .save_file()
-        else {
+        let Some(target) = dialogs::save_file("unwrapped.obj", &["obj"]) else {
             return;
         };
         match uv::unwrap(mesh, Projection::Planar, 1024) {
@@ -2035,4 +2017,55 @@ fn format_ai_report(steps: &[Step], stats: &Stats) -> String {
     out.push_str("\nFinal metrics\n-------------\n");
     out.push_str(&format_report(stats));
     out
+}
+
+// Native file dialogs are unavailable on wasm; the web shell supplies files
+// through drag-and-drop and downloads through blob URLs.
+mod dialogs {
+    use std::path::PathBuf;
+
+    #[cfg(feature = "native")]
+    pub fn pick_mesh() -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .add_filter(
+                "3D meshes",
+                &[
+                    "obj", "glb", "gltf", "usd", "usda", "usdc", "usdz", "fbx", "stl", "ply",
+                    "dae", "abc",
+                ],
+            )
+            .add_filter("Wavefront OBJ", &["obj"])
+            .pick_file()
+    }
+
+    #[cfg(feature = "native")]
+    pub fn pick_folder() -> Option<PathBuf> {
+        rfd::FileDialog::new().pick_folder()
+    }
+
+    #[cfg(feature = "native")]
+    pub fn save_file(name: &str, extensions: &[&str]) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_file_name(name)
+            .add_filter(
+                extensions.first().unwrap_or(&"obj").to_uppercase(),
+                extensions,
+            )
+            .save_file()
+    }
+
+    #[cfg(not(feature = "native"))]
+    pub fn pick_mesh() -> Option<PathBuf> {
+        None
+    }
+
+    #[cfg(not(feature = "native"))]
+    pub fn pick_folder() -> Option<PathBuf> {
+        None
+    }
+
+    #[cfg(not(feature = "native"))]
+    pub fn save_file(_name: &str, _extensions: &[&str]) -> Option<PathBuf> {
+        None
+    }
 }

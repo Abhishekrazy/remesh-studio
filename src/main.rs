@@ -5,6 +5,7 @@
 // Foundation, either version 3 of the License, or (at your option) any later
 // version. See LICENSE for the full text.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 mod agent;
 mod app;
@@ -29,12 +30,20 @@ mod zipread;
 
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_arch = "wasm32"))]
 use eframe::egui;
 use serde_json::json;
 
 use agent::Planner;
 use llm::LlmConfig;
 
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    // The web shell is initialized from the wasm-bindgen entry point in a
+    // follow-up task; this keeps the core compilable for wasm CI today.
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
 

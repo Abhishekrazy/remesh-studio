@@ -67,13 +67,19 @@ impl Mesh {
     pub fn load_obj(path: &Path) -> Result<Mesh, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("mesh");
+        Mesh::parse_obj(&text, label)
+    }
 
+    /// Web-friendly OBJ parsing from bytes + a logical filename.
+    pub fn from_obj_bytes(bytes: &[u8], name: &str) -> Result<Mesh, String> {
+        let text = std::str::from_utf8(bytes).map_err(|e| format!("OBJ is not UTF-8: {e}"))?;
+        Mesh::parse_obj(text, name)
+    }
+
+    pub fn parse_obj(text: &str, label: &str) -> Result<Mesh, String> {
         let mut mesh = Mesh {
-            label: path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("mesh")
-                .to_string(),
+            label: label.to_string(),
             ..Default::default()
         };
 
@@ -123,7 +129,7 @@ impl Mesh {
         }
 
         if mesh.positions.is_empty() || mesh.tris.is_empty() {
-            return Err(format!("{} contains no usable geometry", path.display()));
+            return Err(format!("{label} contains no usable geometry"));
         }
         Ok(mesh)
     }

@@ -148,6 +148,19 @@ sign pattern on a grid face. It is reported in every run (`non-manifold edges`)
 and the AI planner retries on it; the fix is a manifold dual-extraction pass
 on the roadmap.
 
+## Web build (in progress)
+
+The engine is being made platform-agnostic so the app can run in a browser:
+
+- `import::load_bytes(name, bytes, external)` and `gltf::load_bytes` parse OBJ,
+  GLB, GLTF, USDA and USDZ without touching the filesystem.
+- `rfd` file dialogs, `ureq` model calls, the Blender bridge and the MCP server
+  are behind the `native` feature (on by default).
+- Native CLI/tests: `cargo test`. Web core check:
+  `cargo check --no-default-features --target wasm32-unknown-unknown`.
+- CI runs both. The wasm-bindgen/eframe web shell and hosted demo are still
+  TODO; the GPL Corresponding Source link must be visible on the demo page.
+
 ## Formats
 
 | Format | How it loads |

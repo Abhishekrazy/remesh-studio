@@ -11,10 +11,12 @@
 //! error instead of pretending the format works.
 
 use std::path::{Path, PathBuf};
+#[cfg(feature = "native")]
 use std::process::Command;
 
 use crate::mesh::Mesh;
 
+#[cfg(feature = "native")]
 const BRIDGE_SCRIPT: &str = r##"
 import sys, os
 import bpy
@@ -64,6 +66,7 @@ with open(dst, "w", encoding="utf-8") as handle:
         evaluated.to_mesh_clear()
 "##;
 
+#[cfg(feature = "native")]
 pub fn available() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("REMESH_BLENDER") {
         let candidate = PathBuf::from(path);
@@ -106,6 +109,7 @@ pub fn available() -> Option<PathBuf> {
 }
 
 /// Pick a directory we can actually write scratch files into.
+#[cfg(feature = "native")]
 fn bridge_workspace() -> PathBuf {
     let candidates = [
         std::env::temp_dir(),
@@ -128,6 +132,7 @@ fn bridge_workspace() -> PathBuf {
     PathBuf::from(".")
 }
 
+#[cfg(feature = "native")]
 pub fn import_via_blender(input: &Path) -> Result<Mesh, String> {
     let blender = available().ok_or_else(|| {
         "This format needs a converter. Install Blender or set REMESH_BLENDER to blender.exe."
@@ -197,4 +202,17 @@ mod tests {
             assert!(blender.is_file());
         }
     }
+}
+
+#[cfg(not(feature = "native"))]
+pub fn available() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(feature = "native"))]
+pub fn import_via_blender(_input: &Path) -> Result<Mesh, String> {
+    Err(
+        "The Blender bridge is native-only. Use OBJ, GLB, GLTF, USDA or USDZ in the web build."
+            .into(),
+    )
 }

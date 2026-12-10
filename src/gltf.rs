@@ -145,7 +145,17 @@ struct ImageDef {
 
 pub fn load(path: &Path) -> Result<Mesh, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-    let (json_text, binary_chunk) = split_container(&bytes)?;
+    load_impl(&bytes, Some(path), None)
+}
+
+/// Web-friendly entry point: parse a .glb/.gltf from bytes with no filesystem.
+/// `external` supplies the contents of a single external .bin buffer if needed.
+pub fn load_bytes(bytes: &[u8], external: Option<&[u8]>) -> Result<Mesh, String> {
+    load_impl(bytes, None, external)
+}
+
+fn load_impl(bytes: &[u8], path: Option<&Path>, external: Option<&[u8]>) -> Result<Mesh, String> {
+    let (json_text, binary_chunk) = split_container(bytes)?;
     let document: Document =
         serde_json::from_str(&json_text).map_err(|e| format!("glTF JSON: {e}"))?;
 
@@ -161,7 +171,7 @@ pub fn load(path: &Path) -> Result<Mesh, String> {
         }
     }
 
-    let buffers = load_buffers(&document, path, binary_chunk.as_deref())?;
+    let buffers = load_buffers(&document, path, external, binary_chunk.as_deref())?;
 
     let roots: Vec<usize> = match &document.scenes {
         Some(scenes) if !scenes.is_empty() => {
@@ -188,7 +198,7 @@ pub fn load(path: &Path) -> Result<Mesh, String> {
 
     let mut mesh = Mesh {
         label: path
-            .file_name()
+            .and_then(Path::file_name)
             .and_then(|name| name.to_str())
             .unwrap_or("gltf")
             .to_string(),
@@ -241,10 +251,13 @@ fn split_container(bytes: &[u8]) -> Result<(String, Option<Vec<u8>>), String> {
 
 fn load_buffers(
     document: &Document,
-    path: &Path,
+    path: Option<&Path>,
+    external: Option<&[u8]>,
     binary_chunk: Option<&[u8]>,
 ) -> Result<Vec<Vec<u8>>, String> {
-    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let base = path
+        .and_then(Path::parent)
+        .unwrap_or_else(|| Path::new("."));
     let mut buffers = Vec::with_capacity(document.buffers.len());
 
     for (index, buffer) in document.buffers.iter().enumerate() {
@@ -260,9 +273,13 @@ fn load_buffers(
             }
             Some(uri) if uri.starts_with("data:") => decode_data_uri(uri)?,
             Some(uri) => {
-                let file = base.join(percent_decode(uri));
-                std::fs::read(&file)
-                    .map_err(|e| format!("Cannot read glTF buffer {}: {e}", file.display()))?
+                if let Some(bytes) = external {
+                    bytes.to_vec()
+                } else {
+                    let file = base.join(percent_decode(uri));
+                    std::fs::read(&file)
+                        .map_err(|e| format!("Cannot read glTF buffer {}: {e}", file.display()))?
+                }
             }
         };
         if data.len() < buffer.byte_length {
