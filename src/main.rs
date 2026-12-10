@@ -52,6 +52,17 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    if let Some(pos) = args.iter().position(|arg| arg == "--benchmark") {
+        match args.get(pos + 1) {
+            Some(path) => run_benchmark(path),
+            None => {
+                eprintln!("usage: remesh-studio --benchmark <mesh.obj>");
+                std::process::exit(2);
+            }
+        }
+        return Ok(());
+    }
+
     if let Some(pos) = args.iter().position(|arg| arg == "--field-remesh") {
         run_field_remesh(&args[pos + 1..]);
         return Ok(());
@@ -128,6 +139,7 @@ const USAGE: &str = "usage:
   remesh-studio --headless --batch <dir> [--out <dir>] [--log <file>] [--ai \"prompt\"] [--llm-base URL] [--quads N]
   remesh-studio --mcp                          # MCP server over stdin/stdout
   remesh-studio --serve [127.0.0.1:8766]       # MCP server over HTTP JSON-RPC
+  remesh-studio --benchmark <mesh.obj>         # compare voxel QEF vs field-aligned
   remesh-studio --field-remesh <in> <out.obj>  # field-aligned quad-dominant mesh
   remesh-studio --inspect <mesh.obj>           # measure a mesh, no changes
   remesh-studio --list <directory>             # list .obj files";
@@ -556,6 +568,84 @@ fn run_batch(cli: &Cli, dir: &Path) {
             std::process::exit(1);
         }
     }
+}
+
+fn group_int(value: usize) -> String {
+    let raw = value.to_string();
+    let mut out = String::new();
+    for (index, ch) in raw.chars().enumerate() {
+        if index > 0 && (raw.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// A/B benchmark: voxel QEF vs cross-field quad extraction on one mesh.
+fn run_benchmark(path: &str) {
+    let mesh = match import::load(std::path::Path::new(path)) {
+        Ok(mesh) => mesh,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    };
+    if mesh.tris.is_empty() {
+        eprintln!("Input mesh has no triangles.");
+        std::process::exit(1);
+    }
+
+    let voxel = match remesh::remesh(&mesh.positions, &mesh.tris, &remesh::Params::default()) {
+        Ok(quad) => quad,
+        Err(err) => {
+            eprintln!("voxel remesh failed: {err}");
+            std::process::exit(1);
+        }
+    };
+    let started = remesh_studio::time::Timer::now();
+    let (min, max) = mesh.bounds();
+    let diagonal = (max - min).length().max(1e-4);
+    let spacing = diagonal / remesh::Params::default().target_quads.max(100) as f32 * 2.0;
+    let frame = field::FrameField::build(&mesh.positions, &mesh.tris, spacing, 0.5, 16, 6);
+    let field_out = frame.extract_quads(&mesh.positions, &mesh.tris);
+    let field_seconds = started.seconds();
+
+    println!("Benchmark: {path}");
+    println!(
+        "  input:               {} tris, {} verts",
+        group_int(mesh.tri_count()),
+        group_int(mesh.vert_count())
+    );
+    println!(
+        "  {:22} {:>9} {:>9} {:>9} {:>9}",
+        "algorithm", "quads", "regular", "flow", "seconds"
+    );
+    println!(
+        "  {:22} {:>9} {:>8.0}% {:>9.3} {:>9.3}",
+        "Voxel QEF",
+        group_int(voxel.stats.quads),
+        voxel.stats.regular_quads as f32 * 100.0 / voxel.stats.quads.max(1) as f32,
+        voxel.stats.field_alignment,
+        voxel.stats.seconds
+    );
+    println!(
+        "  {:22} {:>9} {:>9} {:>9.3} {:>9.3}",
+        "Field-aligned",
+        group_int(field_out.quads.len()),
+        "—",
+        field_out.edge_alignment,
+        field_seconds
+    );
+    println!(
+        "  field singularities: {}, creases: {}",
+        frame.singularities(),
+        frame.crease_count()
+    );
+    println!(
+        "  voxel deviation:     mean {:.5}, max {:.5}",
+        voxel.stats.deviation_mean, voxel.stats.deviation_max
+    );
 }
 
 fn run_field_remesh(args: &[String]) {
