@@ -148,7 +148,7 @@ const USAGE: &str = "usage:
   remesh-studio --serve [127.0.0.1:8766]       # MCP server over HTTP JSON-RPC
   remesh-studio --pipeline <in> <out-dir>       # remesh -> UV -> bake -> export
   remesh-studio --benchmark <mesh.obj>         # compare voxel QEF vs field-aligned
-  remesh-studio --field-remesh <in> <out.obj>  # field-aligned quad-dominant mesh
+  remesh-studio --field-remesh <in> <out.obj> [--multires]  # field-aligned quad-dominant mesh
   remesh-studio --inspect <mesh.obj>           # measure a mesh, no changes
   remesh-studio --list <directory>             # list .obj files";
 
@@ -813,7 +813,15 @@ fn run_field_remesh(args: &[String]) {
     let (min, max) = mesh.bounds();
     let diagonal = (max - min).length().max(1e-4);
     let spacing = diagonal / 40.0;
-    let frame = field::FrameField::build(&mesh.positions, &mesh.tris, spacing, 0.5, 16, 6);
+    let mut frame = if args.iter().any(|a| a == "--multires") {
+        field::FrameField::build_multires(&mesh.positions, &mesh.tris, spacing, 0.5, 16, 6, 2)
+    } else {
+        field::FrameField::build(&mesh.positions, &mesh.tris, spacing, 0.5, 16, 6)
+    };
+    let removed = frame.reduce_singularities(&mesh.positions, 2);
+    if removed > 0 {
+        println!("field:      cancelled {removed} singularities");
+    }
     let out = frame.extract_field_quads(&mesh.positions, &mesh.tris);
     if let Err(err) = mesh::save_quad_obj(&out.positions, &out.quads, std::path::Path::new(output))
     {

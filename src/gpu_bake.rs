@@ -12,7 +12,6 @@
 use wgpu::util::DeviceExt;
 
 use crate::bake::{self, BakeMaps};
-use crate::math::Vec3;
 use crate::mesh::{Mesh, TextureData};
 use crate::uv::UvMesh;
 

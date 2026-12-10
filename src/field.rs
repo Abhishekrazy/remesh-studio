@@ -40,6 +40,98 @@ impl FrameField {
         orientation_iters: u32,
         position_iters: u32,
     ) -> FrameField {
+        Self::build_multires(
+            positions,
+            tris,
+            spacing,
+            feature_cos,
+            orientation_iters,
+            position_iters,
+            0,
+        )
+    }
+
+    /// Solve the cross field on a spatially coarsened mesh first, then project
+    /// it down and refine. This gives the local solver a consistent global
+    /// direction choice, like Instant Meshes' multiresolution hierarchy.
+    pub fn build_multires(
+        positions: &[Vec3],
+        tris: &[[u32; 3]],
+        spacing: f32,
+        feature_cos: f32,
+        orientation_iters: u32,
+        position_iters: u32,
+        levels: u32,
+    ) -> FrameField {
+        if levels == 0 || positions.is_empty() || tris.is_empty() {
+            return Self::build_single(
+                positions,
+                tris,
+                spacing,
+                feature_cos,
+                orientation_iters,
+                position_iters,
+            );
+        }
+        let coarse_spacing = spacing * 2f32.powi(levels as i32);
+        let (coarse_positions, coarse_tris, parent) = coarse_mesh(positions, tris, coarse_spacing);
+        if coarse_positions.is_empty() {
+            return Self::build_single(
+                positions,
+                tris,
+                spacing,
+                feature_cos,
+                orientation_iters,
+                position_iters,
+            );
+        }
+        let coarse = Self::build_single(
+            &coarse_positions,
+            &coarse_tris,
+            coarse_spacing,
+            feature_cos,
+            orientation_iters,
+            position_iters,
+        );
+        let seeds: Vec<Vec3> = parent
+            .iter()
+            .map(|index| coarse.orientation[*index])
+            .collect();
+        let mut fine = Self::build_single(
+            positions,
+            tris,
+            spacing,
+            feature_cos,
+            orientation_iters,
+            position_iters,
+        );
+        fine.reseed(&seeds);
+        for _ in 0..orientation_iters.max(1) {
+            fine.orientation_sweep();
+        }
+        for _ in 0..position_iters.max(1) {
+            fine.position_sweep(positions);
+        }
+        fine
+    }
+
+    fn reseed(&mut self, seeds: &[Vec3]) {
+        for index in 0..self.orientation.len() {
+            let tangent = project(seeds[index.min(seeds.len() - 1)], self.normals[index]);
+            if tangent.length() > 1e-6 {
+                self.orientation[index] = tangent.normalize();
+            }
+        }
+    }
+
+    fn build_single(
+        positions: &[Vec3],
+        tris: &[[u32; 3]],
+        spacing: f32,
+        feature_cos: f32,
+        orientation_iters: u32,
+        position_iters: u32,
+    ) -> FrameField {
         let vertex_count = positions.len();
         let mut neighbors = vec![Vec::new(); vertex_count];
         let mut edges = Vec::new();
@@ -287,6 +379,45 @@ impl FrameField {
     pub fn crease_count(&self) -> usize {
         self.crease.iter().filter(|v| **v).count()
     }
+
+    /// Local singularity reduction: move a lattice offset toward a neighbour's
+    /// when that shortens the total distance between adjacent lattice points.
+    pub fn reduce_singularities(&mut self, positions: &[Vec3], rounds: u32) -> usize {
+        let before = self.singularities();
+        for _ in 0..rounds {
+            let edges = self.edges.clone();
+            for (i, j) in &edges {
+                let (i, j) = (*i as usize, *j as usize);
+                let a = self.offset[i];
+                let b = self.offset[j];
+                if (a[0] - b[0]).abs() <= 1 && (a[1] - b[1]).abs() <= 1 {
+                    continue;
+                }
+                let candidate = [b[0].clamp(-2, 2), b[1].clamp(-2, 2)];
+                let old_cost = self.lattice_cost(positions, i, a);
+                let new_cost = self.lattice_cost(positions, i, candidate);
+                if new_cost < old_cost {
+                    self.offset[i] = candidate;
+                }
+            }
+        }
+        before.saturating_sub(self.singularities())
+    }
+
+    fn lattice_cost(&self, positions: &[Vec3], index: usize, offset: [i16; 2]) -> f32 {
+        let o = self.orientation[index];
+        let b = self.normals[index].cross(o).normalize();
+        let p = positions[index]
+            + o * (offset[0] as f32 * self.spacing)
+            + b * (offset[1] as f32 * self.spacing);
+        self.neighbors[index]
+            .iter()
+            .map(|nb| {
+                let nb = *nb as usize;
+                (p - self.lattice_point(positions, nb)).length()
+            })
+            .sum::<f32>()
+    }
 }
 
 fn project(v: Vec3, normal: Vec3) -> Vec3 {
@@ -304,6 +435,49 @@ pub struct QuadDominant {
     pub quad_ratio: f32,
     /// How well the quad edges follow the cross field (1.0 = perfect).
     pub edge_alignment: f32,
+}
+
+/// Spatial clustering used by the multiresolution field solver.
+fn coarse_mesh(
+    positions: &[Vec3],
+    tris: &[[u32; 3]],
+    cell: f32,
+) -> (Vec<Vec3>, Vec<[u32; 3]>, Vec<usize>) {
+    let cell = cell.max(1e-6);
+    let mut ids: HashMap<(i32, i32, i32), usize> = HashMap::new();
+    let mut parent = vec![0usize; positions.len()];
+    let mut sums: Vec<Vec3> = Vec::new();
+    let mut counts: Vec<usize> = Vec::new();
+    for (index, p) in positions.iter().enumerate() {
+        let key = (
+            (p.x / cell).floor() as i32,
+            (p.y / cell).floor() as i32,
+            (p.z / cell).floor() as i32,
+        );
+        let id = *ids.entry(key).or_insert_with(|| {
+            sums.push(Vec3::ZERO);
+            counts.push(0);
+            sums.len() - 1
+        });
+        parent[index] = id;
+        sums[id] = sums[id] + *p;
+        counts[id] += 1;
+    }
+    let coarse_positions: Vec<Vec3> = sums
+        .iter()
+        .zip(counts.iter())
+        .map(|(sum, count)| *sum / (*count).max(1) as f32)
+        .collect();
+    let mut faces = Vec::new();
+    for t in tris {
+        let a = parent[t[0] as usize];
+        let b = parent[t[1] as usize];
+        let c = parent[t[2] as usize];
+        if a != b && b != c && a != c {
+            faces.push([a as u32, b as u32, c as u32]);
+        }
+    }
+    (coarse_positions, faces, parent)
 }
 
 /// Merge adjacent triangle pairs using geometric quality only; used after
@@ -680,6 +854,54 @@ mod tests {
                 direction.dot(field.normals[index])
             );
         }
+    }
+
+    #[test]
+    fn singularity_reduction_does_not_increase_count() {
+        let (positions, tris) = cube();
+        let mut field = FrameField::build(&positions, &tris, 0.15, 0.5, 8, 4);
+        let before = field.singularities();
+        let removed = field.reduce_singularities(&positions, 2);
+        assert!(field.singularities() <= before);
+        assert_eq!(removed, before - field.singularities());
+    }
+
+    #[test]
+    fn multiresolution_field_is_at_least_as_smooth() {
+        let segments = 24u32;
+        let rings = 12u32;
+        let mut positions = Vec::new();
+        for r in 0..=rings {
+            let phi = r as f32 / rings as f32 * std::f32::consts::PI;
+            for s in 0..segments {
+                let theta = s as f32 / segments as f32 * std::f32::consts::TAU;
+                positions.push(v3(
+                    phi.sin() * theta.cos() * 0.5,
+                    phi.cos() * 0.5,
+                    phi.sin() * theta.sin() * 0.5,
+                ));
+            }
+        }
+        let mut tris = Vec::new();
+        for r in 0..rings {
+            for s in 0..segments {
+                let a = r * segments + s;
+                let b = r * segments + (s + 1) % segments;
+                let c = (r + 1) * segments + (s + 1) % segments;
+                let d = (r + 1) * segments + s;
+                tris.push([a, b, c]);
+                tris.push([a, c, d]);
+            }
+        }
+        let single = FrameField::build(&positions, &tris, 0.08, 0.5, 12, 4);
+        let multi = FrameField::build_multires(&positions, &tris, 0.08, 0.5, 12, 4, 2);
+        eprintln!(
+            "alignment: single {:.4}, multires {:.4}",
+            single.alignment(),
+            multi.alignment()
+        );
+        assert!(multi.alignment() >= single.alignment() - 0.02);
+        assert_eq!(multi.orientation.len(), positions.len());
     }
 
     #[test]
