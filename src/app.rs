@@ -190,6 +190,7 @@ pub struct RemeshApp {
     surface: Option<retopo::Surface>,
     retopo_pending: Vec<u32>,
     snap_offset: f32,
+    retopo_heatmap: bool,
     #[cfg(target_arch = "wasm32")]
     web_load_rx: Option<Receiver<Result<(String, Vec<u8>), String>>>,
 }
@@ -268,6 +269,7 @@ impl RemeshApp {
             surface: None,
             retopo_pending: Vec::new(),
             snap_offset: 0.001,
+            retopo_heatmap: true,
             #[cfg(target_arch = "wasm32")]
             web_load_rx: None,
         };
@@ -1477,6 +1479,8 @@ impl RemeshApp {
         if style::slider_row(ui, "Surface offset", &mut offset, 0.0..=0.02, "", 3) {
             self.snap_offset = offset;
         }
+        ui.add_space(6.0);
+        style::toggle_row(ui, "Quality heatmap", &mut self.retopo_heatmap);
         ui.add_space(8.0);
         style::hint(
             ui,
@@ -1636,6 +1640,22 @@ impl RemeshApp {
                     (self.camera.project(a, rect), self.camera.project(b, rect))
                 {
                     painter.line_segment([pa, pb], stroke);
+                }
+            }
+        }
+        if self.retopo_heatmap {
+            for (point, severity) in self.cage.valence_heat() {
+                if severity <= 0.01 {
+                    continue;
+                }
+                if let Some((screen, _)) = self.camera.project(point, rect) {
+                    let radius = 3.0 + severity * 7.0;
+                    let color = if severity > 0.6 {
+                        style::red()
+                    } else {
+                        style::accent()
+                    };
+                    painter.circle_filled(screen, radius, color);
                 }
             }
         }

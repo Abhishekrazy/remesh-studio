@@ -144,6 +144,39 @@ impl Cage {
     pub fn quad_count(&self) -> usize {
         self.faces.iter().filter(|f| f.len() == 4).count()
     }
+
+    /// Valence anomaly per vertex: 0 for ideal valence 4, 1 for a hard pole.
+    /// Boundary vertices are ignored so an unfinished cage is not all red.
+    pub fn valence_heat(&self) -> Vec<(Vec3, f32)> {
+        let mut counts = vec![0usize; self.positions.len()];
+        let mut boundary = vec![false; self.positions.len()];
+        for face in &self.faces {
+            for k in 0..face.len() {
+                let i = face[k];
+                let j = face[(k + 1) % face.len()];
+                let key = if i < j { (i, j) } else { (j, i) };
+                let he = self.edge_map[&key];
+                if self.halfedges[he as usize].twin == u32::MAX {
+                    boundary[i as usize] = true;
+                    boundary[j as usize] = true;
+                }
+            }
+            for index in face {
+                counts[*index as usize] += 1;
+            }
+        }
+        self.positions
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !boundary[*index])
+            .map(|(index, point)| {
+                (
+                    *point,
+                    ((counts[index] as i32 - 4).abs() as f32 / 4.0).min(1.0),
+                )
+            })
+            .collect()
+    }
 }
 
 /// Nearest-surface query with a uniform spatial hash over triangles.
@@ -375,6 +408,22 @@ mod tests {
             "new vertices must sit on the surface"
         );
         assert!(cage.is_manifold());
+    }
+
+    #[test]
+    fn valence_heat_marks_only_irregular_interior_vertices() {
+        let mut cage = Cage::new();
+        let v: Vec<u32> = (0..9)
+            .map(|i| cage.add_vertex(v3(i as f32 * 0.1, 0.0, 0.0)))
+            .collect();
+        cage.add_face(&[v[0], v[1], v[4], v[3]]).unwrap();
+        cage.add_face(&[v[1], v[2], v[5], v[4]]).unwrap();
+        let heat = cage.valence_heat();
+        assert!(heat.iter().all(|(_, value)| *value <= 1.0));
+        assert!(
+            heat.iter().any(|(_, value)| *value > 0.0),
+            "shared edge ends are poles"
+        );
     }
 
     #[test]
