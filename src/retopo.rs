@@ -155,7 +155,15 @@ impl Cage {
                 let i = face[k];
                 let j = face[(k + 1) % face.len()];
                 let key = if i < j { (i, j) } else { (j, i) };
-                let he = self.edge_map[&key];
+                let he = self
+                    .edge_map
+                    .get(&key)
+                    .copied()
+                    .or_else(|| self.edge_map.get(&(j, i)).copied())
+                    .unwrap_or(u32::MAX);
+                if he == u32::MAX {
+                    continue;
+                }
                 if self.halfedges[he as usize].twin == u32::MAX {
                     boundary[i as usize] = true;
                     boundary[j as usize] = true;
