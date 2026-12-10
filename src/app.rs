@@ -414,6 +414,7 @@ impl RemeshApp {
                     field_alignment: out.edge_alignment,
                     field_singularities: frame.singularities(),
                     field_creases: frame.crease_count(),
+                    symmetry_error: 0.0,
                 };
                 let report = format!(
                     "Field-aligned quad remesh\n==========================\nquads: {}\ntriangles left: {}\nquad ratio: {:.3}\nedge alignment: {:.3}\ncross-field alignment: {:.3}\nsingularities: {}\ncrease vertices: {}\n",
@@ -1127,6 +1128,9 @@ impl RemeshApp {
                 "Cross-field flow: quads follow curvature and deform better."
             },
         );
+
+        style::toggle_row(ui, "Adaptive density", &mut self.params.adaptive);
+        ui.add_space(8.0);
 
         style::section(ui, "Symmetry");
         let mut mirrored = self.params.symmetry.is_some();
@@ -2725,7 +2729,8 @@ fn format_report(stats: &Stats) -> String {
          regularity: {:.0}% ({} of {})\n\
          degenerate: {}\n\
          deviation:  mean {:.5}, max {:.5} (band-limited)\n\
-         field:      alignment {:.3}, {} singularities, {} crease verts\n",
+         field:      alignment {:.3}, {} singularities, {} crease verts\n\
+         symmetry:   error {:.5}\n",
         stats.quads,
         stats.verts,
         stats.resolution,
@@ -2743,7 +2748,8 @@ fn format_report(stats: &Stats) -> String {
         stats.deviation_max,
         stats.field_alignment,
         stats.field_singularities,
-        stats.field_creases
+        stats.field_creases,
+        stats.symmetry_error
     )
 }
 

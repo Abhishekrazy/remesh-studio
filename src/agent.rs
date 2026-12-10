@@ -40,6 +40,7 @@ impl Plan {
             resolution: self.resolution.min(320),
             smooth_iterations: self.smooth_iterations.min(8),
             symmetry: None,
+            adaptive: false,
         }
     }
 }
@@ -445,6 +446,7 @@ mod tests {
             field_alignment: 0.9,
             field_singularities: 0,
             field_creases: 0,
+            symmetry_error: 0.0,
         };
         let (ok, why) = evaluate(&stats, 1000);
         assert!(!ok);

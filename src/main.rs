@@ -134,7 +134,7 @@ struct Cli {
 }
 
 const USAGE: &str = "usage:
-  remesh-studio --headless <in.obj> <out.obj> [--quads N] [--resolution N] [--smooth N] [--symmetry x|y|z] [--unwrap planar|cylindrical|lscm] [--json]
+  remesh-studio --headless <in.obj> <out.obj> [--quads N] [--resolution N] [--smooth N] [--symmetry x|y|z] [--adaptive] [--unwrap planar|cylindrical|lscm] [--json]
   remesh-studio --headless <in.obj> <out.obj> --ai \"prompt\" [--llm-base URL] [--llm-model M] [--llm-key K] [--iterations N] [--json]
   remesh-studio --headless --batch <dir> [--out <dir>] [--log <file>] [--ai \"prompt\"] [--llm-base URL] [--quads N]
   remesh-studio --mcp                          # MCP server over stdin/stdout
@@ -216,6 +216,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(iterations);
             }
+            "--adaptive" => params.adaptive = true,
             "--symmetry" => {
                 params.symmetry = Some(match args.get(i + 1).map(String::as_str) {
                     Some("y") => 1,
@@ -370,6 +371,7 @@ fn run_headless(args: &[String]) {
                             "field_alignment": quad.stats.field_alignment,
                             "field_singularities": quad.stats.field_singularities,
                             "field_creases": quad.stats.field_creases,
+                            "symmetry_error": quad.stats.symmetry_error,
                         });
                         println!("{payload}");
                     }
@@ -466,7 +468,7 @@ fn run_headless(args: &[String]) {
 
     if cli.json && cli.ai_prompt.is_none() {
         println!(
-            "{{\"input\":\"{}\",\"output\":\"{}\",\"quads\":{},\"vertices\":{},\"grid\":{},\"voxel\":{:.6},\"seconds\":{:.3},\"boundary_edges\":{},\"nonmanifold_edges\":{},\"volume\":{:.6},\"mean_edge\":{:.6},\"max_edge\":{:.6},\"regular_quads\":{},\"degenerate_quads\":{},\"deviation_mean\":{:.6},\"deviation_max\":{:.6},\"field_alignment\":{:.6},\"field_singularities\":{},\"field_creases\":{}}}",
+            "{{\"input\":\"{}\",\"output\":\"{}\",\"quads\":{},\"vertices\":{},\"grid\":{},\"voxel\":{:.6},\"seconds\":{:.3},\"boundary_edges\":{},\"nonmanifold_edges\":{},\"volume\":{:.6},\"mean_edge\":{:.6},\"max_edge\":{:.6},\"regular_quads\":{},\"degenerate_quads\":{},\"deviation_mean\":{:.6},\"deviation_max\":{:.6},\"field_alignment\":{:.6},\"field_singularities\":{},\"field_creases\":{},\"symmetry_error\":{:.6}}}",
             escape(&input.display().to_string()),
             escape(&output.display().to_string()),
             stats.quads,
@@ -485,7 +487,8 @@ fn run_headless(args: &[String]) {
             stats.deviation_max,
             stats.field_alignment,
             stats.field_singularities,
-            stats.field_creases
+            stats.field_creases,
+            stats.symmetry_error
         );
         return;
     }
@@ -522,6 +525,7 @@ fn run_headless(args: &[String]) {
         "field:      alignment {:.3}, {} singularities, {} crease verts",
         stats.field_alignment, stats.field_singularities, stats.field_creases
     );
+    println!("symmetry:   error {:.6}", stats.symmetry_error);
 }
 
 fn save_quad_mesh(quad: &remesh::QuadMesh, output: &Path) -> Result<(), String> {

@@ -32,6 +32,8 @@ pub struct Params {
     pub smooth_iterations: u32,
     /// Mirror the input across this axis (0=X, 1=Y, 2=Z) before remeshing.
     pub symmetry: Option<usize>,
+    /// Coarsen flat SDF layers so quads concentrate around detail.
+    pub adaptive: bool,
 }
 
 impl Default for Params {
@@ -41,6 +43,7 @@ impl Default for Params {
             resolution: 0,
             smooth_iterations: 2,
             symmetry: None,
+            adaptive: false,
         }
     }
 }
@@ -73,6 +76,8 @@ pub struct Stats {
     pub field_singularities: usize,
     /// Vertices adjacent to a detected sharp feature.
     pub field_creases: usize,
+    /// Max mirrored-vertex mismatch in world units (0 when symmetry is off).
+    pub symmetry_error: f32,
 }
 
 pub struct QuadMesh {
@@ -136,7 +141,7 @@ pub fn remesh(positions: &[Vec3], tris: &[[u32; 3]], params: &Params) -> Result<
 
     let field = Sdf::build(positions, tris, origin, voxel, n);
 
-    let (mut vertices, quads, locked) = field.surface_nets(positions, tris);
+    let (mut vertices, quads, locked) = field.surface_nets(positions, tris, params.adaptive);
     if quads.is_empty() {
         return Err("No surface was extracted. Try a higher resolution.".into());
     }
@@ -175,6 +180,10 @@ pub fn remesh(positions: &[Vec3], tris: &[[u32; 3]], params: &Params) -> Result<
         field_alignment: aligned,
         field_singularities: singularities,
         field_creases: creases,
+        symmetry_error: params
+            .symmetry
+            .map(|axis| symmetry_error(&vertices, axis, voxel))
+            .unwrap_or(0.0),
     };
 
     Ok(QuadMesh {
@@ -231,6 +240,62 @@ fn symmetrize_input(
         faces.push([t[0] + offset, t[2] + offset, t[1] + offset]);
     }
     (out, faces)
+}
+
+/// Maximum mirrored-vertex mismatch, measured with a spatial hash on the two
+/// axes perpendicular to the mirror plane.
+fn symmetry_error(vertices: &[Vec3], axis: usize, voxel: f32) -> f32 {
+    if vertices.is_empty() {
+        return 0.0;
+    }
+    let mut lo = vertices[0];
+    let mut hi = vertices[0];
+    for p in vertices {
+        lo = lo.min_comp(*p);
+        hi = hi.max_comp(*p);
+    }
+    let center = (lo + hi) * 0.5;
+    let cell = voxel.max(1e-4);
+    let mut buckets: HashMap<(i32, i32), Vec<f32>> = HashMap::new();
+    for p in vertices {
+        let key = match axis {
+            0 => ((p.y / cell).floor() as i32, (p.z / cell).floor() as i32),
+            1 => ((p.x / cell).floor() as i32, (p.z / cell).floor() as i32),
+            _ => ((p.x / cell).floor() as i32, (p.y / cell).floor() as i32),
+        };
+        let value = match axis {
+            0 => p.x,
+            1 => p.y,
+            _ => p.z,
+        };
+        buckets.entry(key).or_default().push(value);
+    }
+    let mut worst = 0.0f32;
+    for p in vertices {
+        let key = match axis {
+            0 => ((p.y / cell).floor() as i32, (p.z / cell).floor() as i32),
+            1 => ((p.x / cell).floor() as i32, (p.z / cell).floor() as i32),
+            _ => ((p.x / cell).floor() as i32, (p.y / cell).floor() as i32),
+        };
+        let value = match axis {
+            0 => p.x,
+            1 => p.y,
+            _ => p.z,
+        };
+        let mirror = match axis {
+            0 => 2.0 * center.x - value,
+            1 => 2.0 * center.y - value,
+            _ => 2.0 * center.z - value,
+        };
+        if let Some(list) = buckets.get(&key) {
+            let nearest = list
+                .iter()
+                .map(|v| (v - mirror).abs())
+                .fold(f32::INFINITY, f32::min);
+            worst = worst.max(nearest.min(cell * 2.0));
+        }
+    }
+    worst
 }
 
 fn surface_area(points: &[Vec3], tris: &[[u32; 3]]) -> f32 {
@@ -395,6 +460,7 @@ impl Sdf {
     fn collect_planes(
         &self,
         cell: (u32, u32, u32),
+        axes: &[Vec<u32>; 3],
         p: Vec3,
         points: &[Vec3],
         tris: &[[u32; 3]],
@@ -402,11 +468,15 @@ impl Sdf {
     ) {
         let (i, j, k) = cell;
         let mut seen: Vec<u32> = Vec::with_capacity(32);
-        let limit = self.n - 1;
+        let limit = (axes[0].len() - 1) as u32;
         for dj in j.saturating_sub(1)..=(j + 2).min(limit) {
             for di in i.saturating_sub(1)..=(i + 2).min(limit) {
                 for dk in k.saturating_sub(1)..=(k + 2).min(limit) {
-                    let tri = self.closest_tri[self.index(di, dj, dk) as usize];
+                    let tri = self.closest_tri[self.index(
+                        axes[0][di as usize],
+                        axes[1][dj as usize],
+                        axes[2][dk as usize],
+                    ) as usize];
                     if tri == u32::MAX || seen.contains(&tri) {
                         continue;
                     }
@@ -442,18 +512,95 @@ impl Sdf {
         }
     }
 
+    /// Keep grid layers where the SDF bends; skip flat layers so voxels are
+    /// larger there. The same axis lists are used for every direction, so the
+    /// resulting non-uniform grid stays watertight.
+    fn active_axes(&self) -> [Vec<u32>; 3] {
+        let n = self.n;
+        let mut axes = [Vec::new(), Vec::new(), Vec::new()];
+        for axis in 0..3 {
+            for index in 0..n {
+                let keep = if index == 0 || index == n - 1 || index % 4 == 0 {
+                    true
+                } else {
+                    let before = index - 1;
+                    let after = index + 1;
+                    let mut curvature = 0.0f32;
+                    let mut samples = 0usize;
+                    for b in 0..n {
+                        for c in 0..n {
+                            let (v0, v1, v2) = match axis {
+                                0 => (
+                                    self.value(before, b, c),
+                                    self.value(index, b, c),
+                                    self.value(after, b, c),
+                                ),
+                                1 => (
+                                    self.value(b, before, c),
+                                    self.value(b, index, c),
+                                    self.value(b, after, c),
+                                ),
+                                _ => (
+                                    self.value(b, c, before),
+                                    self.value(b, c, index),
+                                    self.value(b, c, after),
+                                ),
+                            };
+                            curvature += (v0 - 2.0 * v1 + v2).abs();
+                            samples += 1;
+                        }
+                    }
+                    let average = curvature / samples.max(1) as f32;
+                    average > self.voxel * 0.04
+                };
+                if keep {
+                    axes[axis].push(index);
+                }
+            }
+        }
+        axes
+    }
+
     /// One QEF vertex per sign-changing cell; one quad per sign-changing edge.
+    /// `adaptive` coarsens flat layers of the grid (density mask).
     fn surface_nets(
         &self,
         points: &[Vec3],
         tris: &[[u32; 3]],
+        adaptive: bool,
     ) -> (Vec<Vec3>, Vec<[u32; 4]>, Vec<bool>) {
-        let n = self.n;
-        let cells = n - 1;
-        let cell_count = (cells * cells * cells) as usize;
+        let identity: [Vec<u32>; 3] = [
+            (0..self.n).collect(),
+            (0..self.n).collect(),
+            (0..self.n).collect(),
+        ];
+        let axes = if adaptive {
+            self.active_axes()
+        } else {
+            identity
+        };
+        let cx = axes[0].len() as u32 - 1;
+        let cy = axes[1].len() as u32 - 1;
+        let cz = axes[2].len() as u32 - 1;
+        let cell_count = (cx * cy * cz) as usize;
         let mut cell_vertex: Vec<u32> = vec![u32::MAX; cell_count];
         let mut vertices: Vec<Vec3> = Vec::new();
         let mut locked: Vec<bool> = Vec::new();
+
+        let value = |i: u32, j: u32, k: u32| {
+            self.value(
+                axes[0][i as usize],
+                axes[1][j as usize],
+                axes[2][k as usize],
+            )
+        };
+        let point = |i: u32, j: u32, k: u32| {
+            self.point(
+                axes[0][i as usize],
+                axes[1][j as usize],
+                axes[2][k as usize],
+            )
+        };
 
         const CORNERS: [[u32; 3]; 8] = [
             [0, 0, 0],
@@ -480,13 +627,13 @@ impl Sdf {
             [3, 7],
         ];
 
-        for k in 0..cells {
-            for j in 0..cells {
-                for i in 0..cells {
+        for k in 0..cz {
+            for j in 0..cy {
+                for i in 0..cx {
                     let mut values = [0.0f32; 8];
                     let mut inside = 0u32;
                     for (c, off) in CORNERS.iter().enumerate() {
-                        values[c] = self.value(i + off[0], j + off[1], k + off[2]);
+                        values[c] = value(i + off[0], j + off[1], k + off[2]);
                         if values[c] < 0.0 {
                             inside += 1;
                         }
@@ -504,14 +651,12 @@ impl Sdf {
                             continue;
                         }
                         let t = va / (va - vb);
-                        let pa =
-                            self.point(i + CORNERS[a][0], j + CORNERS[a][1], k + CORNERS[a][2]);
-                        let pb =
-                            self.point(i + CORNERS[b][0], j + CORNERS[b][1], k + CORNERS[b][2]);
+                        let pa = point(i + CORNERS[a][0], j + CORNERS[a][1], k + CORNERS[a][2]);
+                        let pb = point(i + CORNERS[b][0], j + CORNERS[b][1], k + CORNERS[b][2]);
                         let crossing = pa.lerp(pb, t);
                         sum = sum + crossing;
                         crossings += 1.0;
-                        self.collect_planes((i, j, k), crossing, points, tris, &mut planes);
+                        self.collect_planes((i, j, k), &axes, crossing, points, tris, &mut planes);
                     }
                     if crossings == 0.0 {
                         continue;
@@ -519,10 +664,10 @@ impl Sdf {
                     let centroid = sum / crossings;
                     let feature = planes.iter().any(|(_, _, w)| *w > 1.0);
                     let position = match qef_solve(&planes, centroid) {
-                        Some(p) => clamp_to_cell(p, (i, j, k), self),
+                        Some(p) => clamp_to_cell(p, point(i, j, k), self.voxel),
                         None => centroid,
                     };
-                    let idx = (i + cells * (j + cells * k)) as usize;
+                    let idx = (i + cx * (j + cy * k)) as usize;
                     cell_vertex[idx] = vertices.len() as u32;
                     vertices.push(position);
                     locked.push(feature);
@@ -531,13 +676,11 @@ impl Sdf {
         }
 
         let mut quads: Vec<[u32; 4]> = Vec::new();
-        // Walk the three families of grid edges. Every sign change produces a
-        // quad joining the four cells around that edge.
-        for k in 1..n - 1 {
-            for j in 1..n - 1 {
-                for i in 0..n - 1 {
-                    let d0 = self.value(i, j, k);
-                    let d1 = self.value(i + 1, j, k);
+        for k in 1..cz {
+            for j in 1..cy {
+                for i in 0..cx {
+                    let d0 = value(i, j, k);
+                    let d1 = value(i + 1, j, k);
                     if (d0 < 0.0) == (d1 < 0.0) {
                         continue;
                     }
@@ -545,7 +688,7 @@ impl Sdf {
                     if let Some(quad) = make_quad(
                         &cells4,
                         &cell_vertex,
-                        cells,
+                        (cx, cy),
                         v3(1.0, 0.0, 0.0),
                         d0,
                         &vertices,
@@ -555,11 +698,11 @@ impl Sdf {
                 }
             }
         }
-        for k in 1..n - 1 {
-            for j in 0..n - 1 {
-                for i in 1..n - 1 {
-                    let d0 = self.value(i, j, k);
-                    let d1 = self.value(i, j + 1, k);
+        for k in 1..cz {
+            for j in 0..cy {
+                for i in 1..cx {
+                    let d0 = value(i, j, k);
+                    let d1 = value(i, j + 1, k);
                     if (d0 < 0.0) == (d1 < 0.0) {
                         continue;
                     }
@@ -567,7 +710,7 @@ impl Sdf {
                     if let Some(quad) = make_quad(
                         &cells4,
                         &cell_vertex,
-                        cells,
+                        (cx, cy),
                         v3(0.0, 1.0, 0.0),
                         d0,
                         &vertices,
@@ -577,11 +720,11 @@ impl Sdf {
                 }
             }
         }
-        for k in 0..n - 1 {
-            for j in 1..n - 1 {
-                for i in 1..n - 1 {
-                    let d0 = self.value(i, j, k);
-                    let d1 = self.value(i, j, k + 1);
+        for k in 0..cz {
+            for j in 1..cy {
+                for i in 1..cx {
+                    let d0 = value(i, j, k);
+                    let d1 = value(i, j, k + 1);
                     if (d0 < 0.0) == (d1 < 0.0) {
                         continue;
                     }
@@ -589,7 +732,7 @@ impl Sdf {
                     if let Some(quad) = make_quad(
                         &cells4,
                         &cell_vertex,
-                        cells,
+                        (cx, cy),
                         v3(0.0, 0.0, 1.0),
                         d0,
                         &vertices,
@@ -687,10 +830,10 @@ fn solve_symmetric_3x3(mut a: [[f32; 3]; 3], mut b: [f32; 3]) -> Option<Vec3> {
 
 /// Keep the minimizer within its cell (plus a small margin) so crease vertices
 /// cannot escape and invert neighbouring quads.
-fn clamp_to_cell(p: Vec3, cell: (u32, u32, u32), sdf: &Sdf) -> Vec3 {
-    let (i, j, k) = cell;
-    let lo = sdf.point(i, j, k) - Vec3::ONE * sdf.voxel * 0.25;
-    let hi = lo + Vec3::ONE * sdf.voxel * 1.5;
+fn clamp_to_cell(p: Vec3, base: Vec3, voxel: f32) -> Vec3 {
+    // Adaptive layers can be several voxels wide, so use a generous margin.
+    let lo = base - Vec3::ONE * voxel * 0.25;
+    let hi = base + Vec3::ONE * voxel * 4.0;
     v3(
         p.x.clamp(lo.x, hi.x),
         p.y.clamp(lo.y, hi.y),
@@ -801,14 +944,14 @@ fn cell_coord(world: f32, origin: f32, voxel: f32, n: u32) -> u32 {
 fn make_quad(
     cells4: &[(u32, u32, u32); 4],
     cell_vertex: &[u32],
-    cells: u32,
+    dims: (u32, u32),
     axis: Vec3,
     d0: f32,
     vertices: &[Vec3],
 ) -> Option<[u32; 4]> {
     let mut quad = [0u32; 4];
     for (slot, (i, j, k)) in cells4.iter().enumerate() {
-        let idx = (i + cells * (j + cells * k)) as usize;
+        let idx = (i + dims.0 * (j + dims.1 * k)) as usize;
         let v = cell_vertex[idx];
         if v == u32::MAX {
             return None;
@@ -1065,6 +1208,7 @@ mod tests {
                 resolution: 0,
                 smooth_iterations: 2,
                 symmetry: None,
+                adaptive: false,
             },
         )
         .expect("remesh should succeed");
@@ -1104,6 +1248,7 @@ mod tests {
                 resolution: 0,
                 smooth_iterations: 1,
                 symmetry: None,
+                adaptive: false,
             },
         )
         .expect("inverted input should still remesh");
@@ -1146,6 +1291,7 @@ mod tests {
                 resolution: 24,
                 smooth_iterations: 1,
                 symmetry: None,
+                adaptive: false,
             },
         )
         .expect("cube should remesh");
@@ -1193,6 +1339,7 @@ mod tests {
                 resolution: 64,
                 smooth_iterations: 0,
                 symmetry: None,
+                adaptive: false,
             },
         )
         .expect("cube should remesh");
@@ -1221,6 +1368,68 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_grid_reduces_quads_on_a_flat_cube() {
+        let positions = vec![
+            v3(-0.5, -0.5, -0.5),
+            v3(0.5, -0.5, -0.5),
+            v3(0.5, 0.5, -0.5),
+            v3(-0.5, 0.5, -0.5),
+            v3(-0.5, -0.5, 0.5),
+            v3(0.5, -0.5, 0.5),
+            v3(0.5, 0.5, 0.5),
+            v3(-0.5, 0.5, 0.5),
+        ];
+        let tris: Vec<[u32; 3]> = vec![
+            [0, 1, 2],
+            [0, 2, 3],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let uniform = remesh(
+            &positions,
+            &tris,
+            &Params {
+                target_quads: 2_000,
+                resolution: 24,
+                smooth_iterations: 1,
+                symmetry: None,
+                adaptive: false,
+            },
+        )
+        .expect("uniform remesh");
+        let adaptive = remesh(
+            &positions,
+            &tris,
+            &Params {
+                target_quads: 2_000,
+                resolution: 24,
+                smooth_iterations: 1,
+                symmetry: None,
+                adaptive: true,
+            },
+        )
+        .expect("adaptive remesh");
+        eprintln!(
+            "quads: uniform {}, adaptive {}",
+            uniform.quads.len(),
+            adaptive.quads.len()
+        );
+        assert!(adaptive.quads.len() < uniform.quads.len());
+        assert_eq!(
+            adaptive.stats.boundary_edges, 0,
+            "adaptive grid must stay watertight"
+        );
+    }
+
+    #[test]
     fn symmetry_option_produces_a_mirrored_mesh() {
         let (mut positions, tris) = sphere(32, 16, 0.5);
         // Break the symmetry of the source.
@@ -1233,6 +1442,7 @@ mod tests {
                 resolution: 0,
                 smooth_iterations: 1,
                 symmetry: Some(0),
+                adaptive: false,
             },
         )
         .expect("symmetric remesh");

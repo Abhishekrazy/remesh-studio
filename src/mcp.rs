@@ -444,6 +444,7 @@ fn tool_remesh(args: &Value) -> Result<String, String> {
         resolution: optional_u32(args, "resolution", 0).min(320),
         smooth_iterations: optional_u32(args, "smooth", 2).min(8),
         symmetry: None,
+        adaptive: false,
     };
 
     let mesh = crate::import::load(Path::new(&input))?;
@@ -525,6 +526,7 @@ fn tool_batch(args: &Value) -> Result<String, String> {
         resolution: optional_u32(args, "resolution", 0).min(320),
         smooth_iterations: optional_u32(args, "smooth", 2).min(8),
         symmetry: None,
+        adaptive: false,
     };
     let prompt = optional_str(args, "prompt");
     let planner = planner_from(args);
