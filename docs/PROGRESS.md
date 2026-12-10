@@ -37,30 +37,34 @@ Public repo: https://github.com/Abhishekrazy/remesh-studio (GPL-3.0-or-later, ma
 | 33 | wasm32 build + eframe web shell | `src/lib.rs` + `src/web.rs` wasm-bindgen `WebHandle`, `index.html`, `Trunk.toml`, portable `src/time::Timer` (std::time panics on wasm), browser drag-and-drop via `import::load_bytes`. Release wasm built and rendered in headless Chrome without panics. |
 | 34 | Hosted demo | `.github/workflows/web.yml` deploys `dist/` to GitHub Pages. Live at https://abhishekrazy.github.io/remesh-studio/ (HTTP 200, GPL Source link visible). CI `--offline` bug fixed. |
 
-Verification: 47/47 unit tests pass; `cargo fmt --check` clean; native and wasm
-builds pass; Web demo workflow succeeded. Latest commit: `9be9962`, pushed to main.
+Verification at end of round 3: 47/47 unit tests, wasm build and Pages deploy.
+
+## Goal round 4 (2026-12-11, continued)
+
+| # | Task | Evidence |
+|---|---|---|
+| 23 | LSCM-style unwrapping | `Projection::Lscm` solves per-chart least-squares conformal relaxation; cylinder test distortion 0.72 vs planar 0.95; CLI `--unwrap lscm`, two Export-tab actions |
+| 14 | Algorithm selector | Remesh tab has `VOXEL QEF` / `FIELD ALIGNED` segmented control; `start()` dispatches to either engine; screenshot-verified |
+| 13 | Benchmark harness | `remesh-studio --benchmark <mesh>` prints A/B table (quads, regularity, flow, seconds, deviation) |
+| 28 | Bake UI | Export tab action unwraps with LSCM, bakes albedo/normal/AO from the source mesh and writes three PNGs |
+| 19 | Retopo quality heatmap | `Cage::valence_heat` + viewport overlay, toggle in Retopo tab |
+| 35 | Monetization doc | `docs/MONETIZATION.md` |
+
+Verification: **49/49 unit tests pass**; `cargo fmt --check` clean; native and
+wasm builds pass. Latest commit: `43a25d8`, pushed to main.
 
 ## In progress / next
 
-- **2** Field-aligned remeshing epic — QEF, field metrics and quad-dominant
-  extraction landed. Next: **12** adaptive octree / density mask / symmetry,
-  **13** benchmark harness, **14** UI algorithm selector. The extraction is a
-  triangle-pair merge approximation, not full Instant Meshes zero-jump tracing;
-  that upgrade remains on the roadmap.
-- **3** Retopology tools — core + interactive quad draw landed. Next: **17**
-  symmetry + guide strokes, **18** region templates + loop editing, **19**
-  quality heatmap, **20** free model dataset.
-- **4** UV unwrapping — planar MVP + GLB UV export done. Next: **21** per-corner
-  seam representation, **23** LSCM/xatlas-class unwrapping.
-- **5** Baking — CPU path done; **27** GPU wgpu bake, **28** bake UI.
-- **7** Web — shell and hosted demo done; optional next: file-input button for
-  browsers that do not support drag-and-drop, and GPU feature detection UI.
-- **4** UV unwrapping — MVP done; **21** seam-aware per-corner representation and
-  **23** LSCM/xatlas-class unwrapping remain. **24** GLB `TEXCOORD_0` export.
-- **5** Baking — CPU path done; **27** GPU wgpu bake, **28** bake UI.
-- **7** Web — core compiled; **33** wasm-bindgen/eframe shell + trunk scaffolding
-  and **34** hosted demo with GPL Corresponding Source link remain.
-- **8** Monetization doc drafted; sponsors/pro setup remains.
+- **2** Field-aligned remeshing epic — QEF, field metrics, quad extraction, UI
+  selector and benchmark landed. Next: **12** adaptive octree / density mask /
+  symmetry. Extraction is still a triangle-pair merge approximation, not full
+  Instant Meshes zero-jump tracing; that upgrade remains on the roadmap.
+- **3** Retopology — core, quad draw and heatmap landed. Next: **17** symmetry +
+  guide strokes, **18** region templates + loop editing, **20** model dataset.
+- **4** UV — planar/cylindrical/LSCM and GLB UV export done. Next: **21**
+  seam-aware per-corner representation.
+- **5** Baking — CPU path and UI done. Next: **27** GPU wgpu bake.
+- **8** Monetization — doc done; sponsor setup and hosted pricing remain.
 
 ## Notes for continuation
 
