@@ -14,7 +14,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
       - name: Tests
-        run: cargo test --offline
+        run: cargo test
       - name: Format
         run: cargo fmt --check
 
