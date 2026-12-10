@@ -116,13 +116,13 @@ pub fn remesh(positions: &[Vec3], tris: &[[u32; 3]], params: &Params) -> Result<
 
     let field = Sdf::build(positions, tris, origin, voxel, n);
 
-    let (mut vertices, quads) = field.surface_nets();
+    let (mut vertices, quads, locked) = field.surface_nets(positions, tris);
     if quads.is_empty() {
         return Err("No surface was extracted. Try a higher resolution.".into());
     }
 
     if params.smooth_iterations > 0 {
-        relax(&mut vertices, &quads, params.smooth_iterations);
+        relax(&mut vertices, &quads, params.smooth_iterations, &locked);
     }
 
     let topo = topology(&vertices, &quads);
@@ -183,6 +183,10 @@ fn surface_area(points: &[Vec3], tris: &[[u32; 3]]) -> f32 {
 
 struct Sdf {
     values: Vec<f32>,
+    /// Closest input triangle per grid point, used for Hermite (QEF) data.
+    closest_tri: Vec<u32>,
+    /// Unit normals of the input triangles.
+    tri_normals: Vec<Vec3>,
     n: u32,
     origin: Vec3,
     voxel: f32,
@@ -202,15 +206,27 @@ impl Sdf {
             values[idx] = if *flag { -band } else { band };
         }
 
+        let tri_normals: Vec<Vec3> = tris
+            .iter()
+            .map(|t| {
+                let a = points[t[0] as usize];
+                let b = points[t[1] as usize];
+                let c = points[t[2] as usize];
+                (b - a).cross(c - a).normalize()
+            })
+            .collect();
+
         // Splat exact distances from every triangle into the narrow band.
         let mut sdf = Sdf {
             values,
+            closest_tri: vec![u32::MAX; total],
+            tri_normals,
             n,
             origin,
             voxel,
         };
 
-        for t in tris {
+        for (ti, t) in tris.iter().enumerate() {
             let a = points[t[0] as usize];
             let b = points[t[1] as usize];
             let c = points[t[2] as usize];
@@ -231,6 +247,7 @@ impl Sdf {
                         let idx = sdf.index(i, j, k) as usize;
                         if dist < sdf.values[idx].abs() {
                             sdf.values[idx] = if inside[idx] { -dist } else { dist };
+                            sdf.closest_tri[idx] = ti as u32;
                         }
                     }
                 }
@@ -304,13 +321,72 @@ impl Sdf {
         (sum / vertices.len() as f32, max)
     }
 
-    /// One vertex per sign-changing cell; one quad per sign-changing grid edge.
-    fn surface_nets(&self) -> (Vec<Vec3>, Vec<[u32; 4]>) {
+    /// Hermite planes for a crossing point: exact triangle points + normals.
+    /// The search covers one grid point beyond the cell: an edge cell's eight
+    /// corners can all be closest to the same face, missing the other crease
+    /// plane. Two crossing planes make the QEF land on their intersection.
+    fn collect_planes(
+        &self,
+        cell: (u32, u32, u32),
+        p: Vec3,
+        points: &[Vec3],
+        tris: &[[u32; 3]],
+        out: &mut Vec<(Vec3, Vec3, f32)>,
+    ) {
+        let (i, j, k) = cell;
+        let mut seen: Vec<u32> = Vec::with_capacity(32);
+        let limit = self.n - 1;
+        for dj in j.saturating_sub(1)..=(j + 2).min(limit) {
+            for di in i.saturating_sub(1)..=(i + 2).min(limit) {
+                for dk in k.saturating_sub(1)..=(k + 2).min(limit) {
+                    let tri = self.closest_tri[self.index(di, dj, dk) as usize];
+                    if tri == u32::MAX || seen.contains(&tri) {
+                        continue;
+                    }
+                    seen.push(tri);
+                    let t = tris[tri as usize];
+                    let (a, b, c) = (
+                        points[t[0] as usize],
+                        points[t[1] as usize],
+                        points[t[2] as usize],
+                    );
+                    let (dist, closest) = closest_point_on_triangle(p, a, b, c);
+                    if dist > self.voxel * 1.5 {
+                        continue;
+                    }
+                    let normal = self.tri_normals[tri as usize];
+                    if normal.length() < 0.5 {
+                        continue;
+                    }
+                    out.push((normal, closest, 1.0));
+                }
+            }
+        }
+
+        // A wide spread of normals means a crease/corner cell. Weighting the
+        // planes up makes the QEF prefer their intersection.
+        let feature = out
+            .iter()
+            .any(|(n1, _, _)| out.iter().any(|(n2, _, _)| n1.dot(*n2) < FEATURE_COS));
+        if feature {
+            for plane in out.iter_mut() {
+                plane.2 = 3.0;
+            }
+        }
+    }
+
+    /// One QEF vertex per sign-changing cell; one quad per sign-changing edge.
+    fn surface_nets(
+        &self,
+        points: &[Vec3],
+        tris: &[[u32; 3]],
+    ) -> (Vec<Vec3>, Vec<[u32; 4]>, Vec<bool>) {
         let n = self.n;
         let cells = n - 1;
         let cell_count = (cells * cells * cells) as usize;
         let mut cell_vertex: Vec<u32> = vec![u32::MAX; cell_count];
         let mut vertices: Vec<Vec3> = Vec::new();
+        let mut locked: Vec<bool> = Vec::new();
 
         const CORNERS: [[u32; 3]; 8] = [
             [0, 0, 0],
@@ -354,6 +430,7 @@ impl Sdf {
 
                     let mut sum = Vec3::ZERO;
                     let mut crossings = 0.0f32;
+                    let mut planes: Vec<(Vec3, Vec3, f32)> = Vec::new();
                     for [a, b] in EDGES {
                         let (va, vb) = (values[a], values[b]);
                         if (va < 0.0) == (vb < 0.0) {
@@ -364,15 +441,24 @@ impl Sdf {
                             self.point(i + CORNERS[a][0], j + CORNERS[a][1], k + CORNERS[a][2]);
                         let pb =
                             self.point(i + CORNERS[b][0], j + CORNERS[b][1], k + CORNERS[b][2]);
-                        sum = sum + pa.lerp(pb, t);
+                        let crossing = pa.lerp(pb, t);
+                        sum = sum + crossing;
                         crossings += 1.0;
+                        self.collect_planes((i, j, k), crossing, points, tris, &mut planes);
                     }
                     if crossings == 0.0 {
                         continue;
                     }
+                    let centroid = sum / crossings;
+                    let feature = planes.iter().any(|(_, _, w)| *w > 1.0);
+                    let position = match qef_solve(&planes, centroid) {
+                        Some(p) => clamp_to_cell(p, (i, j, k), self),
+                        None => centroid,
+                    };
                     let idx = (i + cells * (j + cells * k)) as usize;
                     cell_vertex[idx] = vertices.len() as u32;
-                    vertices.push(sum / crossings);
+                    vertices.push(position);
+                    locked.push(feature);
                 }
             }
         }
@@ -447,8 +533,102 @@ impl Sdf {
             }
         }
 
-        (vertices, quads)
+        (vertices, quads, locked)
     }
+}
+
+/// Cosine of the dihedral angle above which a cell is treated as a feature.
+const FEATURE_COS: f32 = 0.5; // 60 degrees
+
+/// Solve Σ w·(nᵢ·(x−pᵢ))² = 0 with a regularized 3×3 normal system.
+/// Returns `None` for ill-conditioned cells so the caller can use the centroid.
+fn qef_solve(planes: &[(Vec3, Vec3, f32)], fallback: Vec3) -> Option<Vec3> {
+    if planes.len() < 3 {
+        return None;
+    }
+    let mut ata = [[0.0f32; 3]; 3];
+    let mut atb = [0.0f32; 3];
+    let mut btb = 0.0f32;
+    for (normal, point, weight) in planes {
+        let w = *weight;
+        let d = normal.dot(*point);
+        btb += w * d * d;
+        for r in 0..3 {
+            let a = [normal.x, normal.y, normal.z][r];
+            atb[r] += w * a * d;
+            for c in 0..3 {
+                let b = [normal.x, normal.y, normal.z][c];
+                ata[r][c] += w * a * b;
+            }
+        }
+    }
+    // Levenberg-style damping keeps flat cells (three coplanar planes) finite
+    // and pulls the answer toward the surface-nets centroid.
+    let scale = (btb / planes.len() as f32).max(1.0);
+    let lambda = 1e-4 * scale;
+    let f = [fallback.x, fallback.y, fallback.z];
+    for r in 0..3 {
+        ata[r][r] += lambda;
+        atb[r] += lambda * f[r];
+    }
+
+    solve_symmetric_3x3(ata, atb)
+}
+
+/// Gaussian elimination with partial pivoting for a symmetric 3×3 system.
+fn solve_symmetric_3x3(mut a: [[f32; 3]; 3], mut b: [f32; 3]) -> Option<Vec3> {
+    let scale = a[0][0].abs().max(a[1][1].abs()).max(a[2][2].abs());
+    if scale < 1e-12 {
+        return None;
+    }
+    for col in 0..3 {
+        let mut pivot = col;
+        for row in col + 1..3 {
+            if a[row][col].abs() > a[pivot][col].abs() {
+                pivot = row;
+            }
+        }
+        if a[pivot][col].abs() < scale * 1e-5 {
+            return None;
+        }
+        if pivot != col {
+            a.swap(col, pivot);
+            b.swap(col, pivot);
+        }
+        for row in col + 1..3 {
+            let factor = a[row][col] / a[col][col];
+            for c in col..3 {
+                a[row][c] -= factor * a[col][c];
+            }
+            b[row] -= factor * b[col];
+        }
+    }
+    let mut x = [0.0f32; 3];
+    for row in (0..3).rev() {
+        let mut value = b[row];
+        for c in row + 1..3 {
+            value -= a[row][c] * x[c];
+        }
+        x[row] = value / a[row][row];
+    }
+    if x.iter().all(|v| v.is_finite()) {
+        Some(v3(x[0], x[1], x[2]))
+    } else {
+        None
+    }
+}
+
+/// Keep the minimizer within its cell (plus a small margin) so crease vertices
+/// cannot escape and invert neighbouring quads.
+fn clamp_to_cell(p: Vec3, cell: (u32, u32, u32), sdf: &Sdf) -> Vec3 {
+    let (i, j, k) = cell;
+    let lo = sdf.point(i, j, k) - Vec3::ONE * sdf.voxel * 0.25;
+    let hi = lo + Vec3::ONE * sdf.voxel * 1.5;
+    v3(
+        p.x.clamp(lo.x, hi.x),
+        p.y.clamp(lo.y, hi.y),
+        p.z.clamp(lo.z, hi.z),
+    )
 }
 
 /// Even-odd ray classification along X, one ray per grid line.
@@ -584,7 +764,7 @@ fn make_quad(
 // Relaxation and topology checks
 // ---------------------------------------------------------------------------
 
-fn relax(vertices: &mut [Vec3], quads: &[[u32; 4]], iterations: u32) {
+fn relax(vertices: &mut [Vec3], quads: &[[u32; 4]], iterations: u32, locked: &[bool]) {
     if vertices.is_empty() {
         return;
     }
@@ -598,7 +778,9 @@ fn relax(vertices: &mut [Vec3], quads: &[[u32; 4]], iterations: u32) {
     let mut scratch = vertices.to_vec();
     for _ in 0..iterations {
         for (idx, neighbours) in adjacency.iter().enumerate() {
-            if neighbours.is_empty() {
+            // Feature vertices are pinned so Laplacian passes cannot round off
+            // corners and creases recovered by the QEF step.
+            if locked.get(idx).copied().unwrap_or(false) || neighbours.is_empty() {
                 scratch[idx] = vertices[idx];
                 continue;
             }
@@ -904,6 +1086,66 @@ mod tests {
             (out.stats.volume - 1.0).abs() < 0.15,
             "cube volume {}, expected about 1.0",
             out.stats.volume
+        );
+    }
+
+    #[test]
+    fn qef_keeps_cube_corners_and_area() {
+        let positions = vec![
+            v3(-0.5, -0.5, -0.5),
+            v3(0.5, -0.5, -0.5),
+            v3(0.5, 0.5, -0.5),
+            v3(-0.5, 0.5, -0.5),
+            v3(-0.5, -0.5, 0.5),
+            v3(0.5, -0.5, 0.5),
+            v3(0.5, 0.5, 0.5),
+            v3(-0.5, 0.5, 0.5),
+        ];
+        let tris: Vec<[u32; 3]> = vec![
+            [0, 1, 2],
+            [0, 2, 3],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let out = remesh(
+            &positions,
+            &tris,
+            &Params {
+                target_quads: 1_500,
+                resolution: 64,
+                smooth_iterations: 0,
+            },
+        )
+        .expect("cube should remesh");
+        let mut area = 0.0f32;
+        for q in &out.quads {
+            let (a, b, c, d) = (
+                out.positions[q[0] as usize],
+                out.positions[q[1] as usize],
+                out.positions[q[2] as usize],
+                out.positions[q[3] as usize],
+            );
+            area += 0.5 * (c - a).cross(d - b).length();
+        }
+        let error = (area - 6.0).abs() / 6.0;
+        // Voxel extraction still chamfers corners; QEF keeps the error small
+        // and makes it converge quickly with resolution (4.7% at 24³).
+        assert!(
+            error < 0.02,
+            "QEF should keep cube area within 2%, got {:.3}%",
+            error * 100.0
+        );
+        assert!(
+            out.stats.deviation_mean < 0.001,
+            "QEF vertices should sit on the input surface"
         );
     }
 
