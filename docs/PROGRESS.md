@@ -16,18 +16,27 @@ Public repo: https://github.com/Abhishekrazy/remesh-studio (GPL-3.0-or-later, ma
 | 32 | Web-ready core | `import::load_bytes`, `gltf::load_bytes`, `native` feature gate for rfd/ureq/Blender/MCP, wasm32 core check, CI workflow |
 | — | Test fixtures | `tools/generate_test_assets.py` + 5 fixtures in repo; all tests now pass |
 
-Verification: 41/41 unit tests pass; `cargo fmt --check` clean;
+## Goal round 1 (2026-12-10, continued)
+
+| # | Task | Evidence |
+|---|---|---|
+| 11 | Field-aligned quad extraction | `FrameField::extract_quads` merges field-aligned triangle pairs; cube 12 tris → 6 quads (ratio 1.00, flow 0.92), sphere ratio >0.55; CLI `--field-remesh`, Tools-tab action |
+| 15 | Retopo core | `src/retopo.rs`: half-edge cage with twins/next/prev, boundary-edge quad extrusion with surface snapping, edge-loop traversal, spatial-hash nearest-surface projection |
+
+Verification: 46/46 unit tests pass; `cargo fmt --check` clean;
 `cargo check --no-default-features --target wasm32-unknown-unknown` passes.
+Latest commit: `feb397f`, pushed to main.
 
 ## In progress / next
 
-- **2** Field-aligned remeshing engine epic — QEF and field metrics landed, but the
-  field is not yet used to *extract* quads. Next: **11** singularity handling and
-  quad tracing (Instant Meshes extraction: collapse zero-jump edges, union-find,
-  weighted vertex placement, greedy face walk), then **12** adaptive octree /
-  density mask / symmetry, **13** benchmark harness, **14** UI mode selector.
-- **3** Retopology tools — all subtasks open. Start with **15** half-edge mesh +
-  BVH surface projection, then **16** draw-on-surface quads.
+- **2** Field-aligned remeshing epic — QEF, field metrics and quad-dominant
+  extraction landed. Next: **12** adaptive octree / density mask / symmetry,
+  **13** benchmark harness, **14** UI algorithm selector. The extraction is a
+  triangle-pair merge approximation, not full Instant Meshes zero-jump tracing;
+  that upgrade remains on the roadmap.
+- **3** Retopology tools — core landed. Next: **16** draw-on-surface quad tool
+  (viewport interaction), **17** symmetry + guide strokes, **18** region
+  templates + loop editing, **19** quality heatmap, **20** free model dataset.
 - **4** UV unwrapping — MVP done; **21** seam-aware per-corner representation and
   **23** LSCM/xatlas-class unwrapping remain. **24** GLB `TEXCOORD_0` export.
 - **5** Baking — CPU path done; **27** GPU wgpu bake, **28** bake UI.
