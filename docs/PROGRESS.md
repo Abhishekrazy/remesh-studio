@@ -98,8 +98,18 @@ Verification at end of round 8: 54/54 tests, native and wasm builds.
   `TEXCOORD_0` + three PNGs. Verified on the cube fixture: 14,406 quads,
   6 UV charts, 1024² maps, all five files written. Documented in README.
 
-Verification: **54/54 unit tests pass**; `cargo fmt --check` clean; native and
-wasm builds pass. Latest commit: `5de2b1e`, pushed to main.
+Verification at end of round 9: 54/54 tests, native and wasm builds.
+
+## Goal round 10 (2026-12-11, continued)
+
+- **27 · GPU atlas baking (closed)** | `src/gpu_bake.rs`: flat BVH in storage
+  buffers + WGSL ray traversal, tiled GBuffer bindings for 2048², GPU normal /
+  AO / albedo output. Output matches CPU exactly on the cube test (mean channel
+  difference 0.00); kernel 45.6 ms vs CPU 1.10 s at 2048² (setup ~1.1 s one
+  time). `--pipeline ... --gpu` exposes it with CPU fallback.
+
+Verification: **56/56 unit tests pass**; `cargo fmt --check` clean; native and
+wasm builds pass. Latest commit: `4c5d566`, pushed to main.
 
 ## In progress / next
 
@@ -107,7 +117,8 @@ wasm builds pass. Latest commit: `5de2b1e`, pushed to main.
   selector, benchmark, symmetry and adaptive density landed. Extraction is
   still a triangle-pair merge approximation, not full Instant Meshes zero-jump
   tracing; that upgrade remains on the roadmap.
-- **27** GPU atlas baking with wgpu is the only open subtask on the board.
+- All Kanban subtasks are done; only the parent epics and this roadmap item
+  remain open.
 - **3** Retopology — core, quad draw, heatmap, symmetry, guides, templates and
   model guide landed. The major tool set is complete.
 - **4** UV — planar/cylindrical/LSCM, seam-split mesh and GLB UV export done.

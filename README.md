@@ -152,11 +152,15 @@ on the roadmap.
 
 ```sh
 cargo run -- --pipeline input.obj output_dir
+cargo run -- --pipeline input.obj output_dir --gpu   # wgpu compute bake
 ```
 
 Remeshes the source with voxel QEF, unwraps the cage with LSCM, bakes albedo /
 tangent-space normal / AO from the high-poly, and writes `model.obj`,
 `model.glb` (with `TEXCOORD_0`) and three 1024×1024 PNGs into `output_dir`.
+`--gpu` runs the wgpu compute BVH baker instead of the CPU ray caster; the
+kernel is ~24× faster at 2048² (46 ms vs ~1.1 s), with a one-time device/setup
+cost of ~1.1 s, and falls back to CPU if no adapter is available.
 
 ## Retopology guide
 
