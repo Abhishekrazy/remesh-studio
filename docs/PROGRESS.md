@@ -59,8 +59,17 @@ Verification at end of round 4: 49/49 unit tests, native and wasm builds.
 | 17 | Symmetry + guide strokes | `retopo::mirror_point` / `mirror_cage` with winding reversal, mirrored-cage action, X/Y/Z axis selector, drag-drawn surface guides with optional mirroring and viewport polylines |
 | 20 | Retopo guide + free models | `docs/RETOPO_GUIDE.md`: workflow, region-by-region loop patterns, CC0/educational model ledger with licences, quality checklist |
 
-Verification: **50/50 unit tests pass**; `cargo fmt --check` clean; native build
-passes. Latest commit: `1f56cee`, pushed to main.
+Verification at end of round 5: 50/50 unit tests, native and wasm builds.
+
+## Goal round 6 (2026-12-11, continued)
+
+| # | Task | Evidence |
+|---|---|---|
+| 18 | Region templates + loop editing | `retopo::Template` (EYE/LIP/NOSE/EAR/JOINT/DIGIT) stamps snapped rings/bands at the last corner, two-ring templates bridge into quads; `Cage::relax_loop` with Retopo-tab buttons; 2 new tests |
+| 21 | Seam-aware UV representation | `UvMesh` duplicates vertices per face so seams are representable; planar unwrap test checks 36 seam-split corners and GLB `TEXCOORD_0` round trip |
+
+Verification: **52/52 unit tests pass**; `cargo fmt --check` clean; native build
+passes. Latest commit: `adcb87e`, pushed to main.
 
 ## In progress / next
 
@@ -68,10 +77,9 @@ passes. Latest commit: `1f56cee`, pushed to main.
   selector and benchmark landed. Next: **12** adaptive octree / density mask /
   symmetry. Extraction is still a triangle-pair merge approximation, not full
   Instant Meshes zero-jump tracing; that upgrade remains on the roadmap.
-- **3** Retopology — core, quad draw, heatmap, symmetry, guides and model guide
-  landed. Next: **18** region templates + loop editing.
-- **4** UV — planar/cylindrical/LSCM and GLB UV export done. Next: **21**
-  seam-aware per-corner representation.
+- **3** Retopology — core, quad draw, heatmap, symmetry, guides, templates and
+  model guide landed. The major tool set is complete.
+- **4** UV — planar/cylindrical/LSCM, seam-split mesh and GLB UV export done.
 - **5** Baking — CPU path and UI done. Next: **27** GPU wgpu bake.
 - **8** Monetization — doc done; sponsor setup and hosted pricing remain.
 
