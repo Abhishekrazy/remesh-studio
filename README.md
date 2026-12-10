@@ -148,6 +148,12 @@ sign pattern on a grid face. It is reported in every run (`non-manifold edges`)
 and the AI planner retries on it; the fix is a manifold dual-extraction pass
 on the roadmap.
 
+## Retopology guide
+
+See [docs/RETOPO_GUIDE.md](docs/RETOPO_GUIDE.md) for the artist workflow, the
+region-by-region edge-loop patterns (eyes, mouth, nose, joints, digits), a free
+high/low-poly model ledger with licences, and a quality checklist.
+
 ## Web build
 
 The app runs in a browser through a wasm-bindgen/eframe shell
